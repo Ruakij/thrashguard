@@ -1,0 +1,60 @@
+version: 2
+
+project_name: thrashguard
+
+builds:
+  - id: thrashguard
+    main: ./cmd/thrashguard
+    binary: thrashguard
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+
+# No version in the name, so install.sh can fetch .../releases/latest/download/<name>.
+archives:
+  - id: thrashguard
+    formats: [tar.gz]
+    name_template: "thrashguard_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: packaging/thrashguard.service
+        dst: thrashguard.service
+      - src: packaging/thrashguard.default
+        dst: thrashguard.default
+      - LICENSE
+      - README.md
+
+nfpms:
+  - id: thrashguard
+    package_name: thrashguard
+    formats: [deb]
+    vendor: Ruakij
+    homepage: https://github.com/Ruakij/thrashguard
+    maintainer: Ruakij <ruakij@ruekov.eu>
+    description: Kills cgroups that thrash inside their own memory limit.
+    license: GPL-3.0-or-later
+    file_name_template: "thrashguard_{{ .Version }}_{{ .Arch }}"
+    contents:
+      - src: packaging/thrashguard.service
+        dst: /usr/lib/systemd/system/thrashguard.service
+      - src: packaging/thrashguard.deb.conf
+        dst: /usr/lib/systemd/system/thrashguard.service.d/10-package.conf
+      - src: packaging/thrashguard.default
+        dst: /etc/default/thrashguard
+        type: config|noreplace
+    scripts:
+      postinstall: packaging/postinstall.sh
+      preremove: packaging/preremove.sh
+
+checksum:
+  name_template: checksums.txt
+
+# The release job of the workflow creates the GitHub release and attaches the chart, goreleaser only adds
+# its artifacts to it.
+release:
+  mode: keep-existing
+  prerelease: auto
+
+changelog:
+  disable: true

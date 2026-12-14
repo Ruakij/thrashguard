@@ -1,0 +1,38 @@
+[Unit]
+Description=Kill cgroups that thrash inside their own memory limit
+Documentation=https://github.com/Ruakij/thrashguard
+After=local-fs.target
+
+[Service]
+Type=simple
+# Without arguments the guard only logs what it would kill. THRASHGUARD_ARGS=-kill enables the kills.
+EnvironmentFile=-/etc/default/thrashguard
+ExecStart=/usr/local/bin/thrashguard $THRASHGUARD_ARGS
+Restart=always
+RestartSec=5
+
+# The kernel OOM killer must not pick the guard.
+OOMScoreAdjust=-1000
+# The guard needs a few MiB. The limit is far above that, so the guard cannot become a thrasher itself and
+# still stops a leak from taking the node down.
+MemoryMax=128M
+
+# Root, as cgroup.kill is writable by the owner of the cgroup only and other services own theirs.
+User=root
+# CAP_DAC_OVERRIDE for cgroups delegated to another uid, which own their files, and CAP_SYS_RESOURCE for
+# lowering oom_score_adj. cgroup.kill of a cgroup owned by root needs neither.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SYS_RESOURCE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target
