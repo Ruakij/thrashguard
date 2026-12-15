@@ -50,7 +50,8 @@ func (s *Scanner) id(p string, fi fs.FileInfo) uint64 {
 	return FileID(p, fi)
 }
 
-// Tree reads the directory tree. A directory that vanishes while it is read is left out.
+// Tree reads the directory tree. A directory that vanishes between listing and stat is left out, one that
+// vanishes while its own entries are read stays as a leaf. Reading its files then fails, which the guard skips.
 func (s *Scanner) Tree() (*Node, error) {
 	fi, err := os.Stat(s.Root)
 	if err != nil {
@@ -130,7 +131,7 @@ func ReadCounters(dir string) (Counters, error) {
 	return c, err
 }
 
-// ReadRefaultPages reads only the restore counters of memory.stat.
+// ReadRefaultPages reads only the refault counters of memory.stat.
 func ReadRefaultPages(dir string) (uint64, error) {
 	s, err := read(dir, "memory.stat")
 	if err != nil {

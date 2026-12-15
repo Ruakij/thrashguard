@@ -4,6 +4,8 @@
 package cgroup
 
 import (
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -13,8 +15,8 @@ type Counters struct {
 	// StallUs is the total time in microseconds in which all tasks of the cgroup were stalled on memory
 	// (the "full" line of memory.pressure).
 	StallUs uint64
-	// RefaultPages counts pages that were reclaimed and read in again although they belonged to the
-	// working set (workingset_refault_file and workingset_refault_anon of memory.stat).
+	// RefaultPages counts pages that were reclaimed and read in again (workingset_refault_file and
+	// workingset_refault_anon of memory.stat).
 	RefaultPages uint64
 	// LimitHits counts how often the cgroup itself hit memory.max or memory.high (memory.events.local).
 	LimitHits uint64
@@ -44,7 +46,10 @@ func ParsePressureFull(s string) (uint64, bool) {
 		for _, f := range fields[1:] {
 			if v, ok := strings.CutPrefix(f, "total="); ok {
 				n, err := strconv.ParseUint(v, 10, 64)
-				return n, err == nil
+				if err != nil {
+					return 0, false
+				}
+				return n, true
 			}
 		}
 	}
@@ -54,30 +59,31 @@ func ParsePressureFull(s string) (uint64, bool) {
 // ParseRefaultPages sums workingset_refault_file and workingset_refault_anon of memory.stat. Missing keys
 // count as zero: the anon counter does not exist without swap, and both are absent before kernel 5.9.
 func ParseRefaultPages(s string) uint64 {
-	var sum uint64
-	for _, line := range strings.Split(s, "\n") {
-		key, value, ok := strings.Cut(line, " ")
-		if !ok || (key != "workingset_refault_file" && key != "workingset_refault_anon") {
-			continue
-		}
-		if n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64); err == nil {
-			sum += n
-		}
-	}
-	return sum
+	return sumKeys(s, "workingset_refault_file", "workingset_refault_anon")
 }
 
 // ParseLimitHits sums the max and high counters of memory.events.local.
 func ParseLimitHits(s string) uint64 {
+	return sumKeys(s, "max", "high")
+}
+
+// sumKeys adds the values of the "key value" lines of a flat-keyed file whose key is one of keys. Lines
+// that do not parse are ignored, and the sum stops at the largest value instead of wrapping.
+func sumKeys(s string, keys ...string) uint64 {
 	var sum uint64
 	for _, line := range strings.Split(s, "\n") {
 		key, value, ok := strings.Cut(line, " ")
-		if !ok || (key != "max" && key != "high") {
+		if !ok || !slices.Contains(keys, key) {
 			continue
 		}
-		if n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64); err == nil {
-			sum += n
+		n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+		if err != nil {
+			continue
 		}
+		if sum > math.MaxUint64-n {
+			return math.MaxUint64
+		}
+		sum += n
 	}
 	return sum
 }
