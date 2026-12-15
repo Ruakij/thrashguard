@@ -1,0 +1,85 @@
+{{- $cgroupRoot := "/host/sys/fs/cgroup" -}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "thrashguard.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "thrashguard.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "thrashguard.selectorLabels" . | nindent 6 }}
+  updateStrategy:
+    {{- toYaml .Values.updateStrategy | nindent 4 }}
+  template:
+    metadata:
+      labels:
+        {{- include "thrashguard.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "thrashguard.serviceAccountName" . }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: thrashguard
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - {{ printf "--cgroup-root=%s" $cgroupRoot | quote }}
+            - {{ printf "--interval=%s" .Values.interval | quote }}
+            - {{ printf "--window=%s" .Values.window | quote }}
+            - {{ printf "--stall=%v" .Values.stall | quote }}
+            - {{ printf "--reread=%v" .Values.reread | quote }}
+            - {{ printf "--log-level=%s" .Values.logLevel | quote }}
+            {{- if not .Values.dryRun }}
+            - "--kill"
+            {{- end }}
+            {{- range .Values.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            # The daemon sees the cgroup tree of the node only through this mount.
+            - name: cgroup
+              mountPath: {{ $cgroupRoot }}
+      volumes:
+        - name: cgroup
+          hostPath:
+            path: /sys/fs/cgroup
+            type: Directory

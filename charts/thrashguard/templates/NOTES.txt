@@ -1,0 +1,14 @@
+{{ include "thrashguard.fullname" . }} watches the memory limits of every cgroup on each node.
+{{- if .Values.dryRun }}
+
+dryRun is true: it only logs what it would kill. Check the decisions with
+
+  kubectl logs -n {{ .Release.Namespace }} -l app.kubernetes.io/name={{ include "thrashguard.name" . }} | grep thrashing
+
+and enable the kills with --set dryRun=false.
+{{- else }}
+
+Kills show as events with reason ThrashKilled on the pods:
+
+  kubectl get events -A --field-selector reason=ThrashKilled
+{{- end }}

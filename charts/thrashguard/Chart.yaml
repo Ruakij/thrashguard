@@ -1,0 +1,25 @@
+apiVersion: v2
+name: thrashguard
+description: Kills cgroups that thrash inside their own memory limit
+type: application
+# Stamped from the git tag at release.
+version: 0.0.0
+appVersion: "0.0.0"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/Ruakij/thrashguard
+sources:
+  - https://github.com/Ruakij/thrashguard
+maintainers:
+  - name: Ruakij
+    url: https://github.com/Ruakij
+keywords:
+  - memory
+  - cgroup
+  - oom
+  - thrashing
+  - psi
+annotations:
+  artifacthub.io/category: monitoring-logging
+  artifacthub.io/license: GPL-3.0-or-later
+  artifacthub.io/operator: "false"
+  artifacthub.io/prerelease: "true"

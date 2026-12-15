@@ -1,0 +1,60 @@
+image:
+  repository: ghcr.io/ruakij/thrashguard
+  tag: "" # defaults to the chart appVersion
+  pullPolicy: IfNotPresent
+
+# Only log what would be killed. Check the log of a few days before it is set to false.
+dryRun: true
+
+# Flags of the guard, see the configuration table in the README.
+interval: 10s
+window: 5m
+# Percent of the window with all tasks stalled on memory.
+stall: 10
+# Restored memory per minute, in multiples of the limit.
+reread: 1
+logLevel: info
+# More flags, for example ["--once-wait=30s"].
+extraArgs: []
+
+serviceAccount:
+  create: true
+  name: ""
+
+# Root is needed to write cgroup.kill. The cgroup tree of the node is mounted from the host.
+# DAC_OVERRIDE is for cgroups delegated to another uid, whose files that uid owns: root without it gets
+# EACCES there. cgroups owned by root need no capability.
+# Writing -1000 to oom_score_adj fails without CAP_SYS_RESOURCE, which is fine: the kubelet gives a
+# pod of the system-node-critical class a low value.
+podSecurityContext:
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  runAsUser: 0
+  runAsNonRoot: false
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+    add: [DAC_OVERRIDE]
+
+# The guard needs a few MiB. The limit is above that so it cannot thrash itself.
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
+
+# Cgroups thrash on every node, so the guard runs on all of them, tainted ones included.
+tolerations:
+  - operator: Exists
+nodeSelector: {}
+affinity: {}
+priorityClassName: system-node-critical
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 10%
+podLabels: {}
+podAnnotations: {}
