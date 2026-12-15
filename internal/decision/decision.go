@@ -25,9 +25,9 @@ type Params struct {
 	Window time.Duration
 	// Stall is the least share (0..1) of the window in which all tasks were stalled on memory.
 	Stall float64
-	// Reread is the least number of limits' worth of restored pages per minute.
+	// Reread is the least number of limits' worth of refaulted pages per minute.
 	Reread float64
-	// PageSize converts restored pages to bytes.
+	// PageSize converts refaulted pages to bytes.
 	PageSize uint64
 }
 
@@ -39,9 +39,9 @@ type Verdict struct {
 	Covered bool
 	// Stall is the share of Span with all tasks stalled on memory.
 	Stall float64
-	// Reread is the restored memory per minute, in multiples of the limit.
+	// Reread is the refaulted memory per minute, in multiples of the limit.
 	Reread       float64
-	RestorePages uint64
+	RefaultPages uint64
 	LimitHits    uint64
 	// Match is true when all three conditions hold, whatever the coverage.
 	Match bool
@@ -81,20 +81,20 @@ func Evaluate(p Params, limit uint64, s []Sample) Verdict {
 	}
 	v.Covered = v.Span.Seconds() >= MinCoverage*p.Window.Seconds()
 	v.Stall = float64(sub(cur.StallUs, base.StallUs)) / float64(v.Span.Microseconds())
-	v.RestorePages = sub(cur.RestorePages, base.RestorePages)
+	v.RefaultPages = sub(cur.RefaultPages, base.RefaultPages)
 	v.LimitHits = sub(cur.LimitHits, base.LimitHits)
-	v.Reread = float64(v.RestorePages) * float64(p.PageSize) / float64(limit) / v.Span.Minutes()
+	v.Reread = float64(v.RefaultPages) * float64(p.PageSize) / float64(limit) / v.Span.Minutes()
 	v.Match = v.Stall >= p.Stall && v.Reread >= p.Reread && v.LimitHits > 0
 	v.Thrash = v.Covered && v.Match
 	return v
 }
 
-// RestoreDelta is the number of pages restored over the window, to rank cgroups below a limited one.
-func RestoreDelta(s []Sample, window time.Duration) uint64 {
+// RefaultDelta is the number of pages refaulted over the window, to rank cgroups below a limited one.
+func RefaultDelta(s []Sample, window time.Duration) uint64 {
 	if len(s) < 2 {
 		return 0
 	}
-	return sub(s[len(s)-1].RestorePages, baseline(s, window).RestorePages)
+	return sub(s[len(s)-1].RefaultPages, baseline(s, window).RefaultPages)
 }
 
 // Tracker keeps the samples of every cgroup, keyed by cgroup ID.

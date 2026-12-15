@@ -126,17 +126,17 @@ func ReadCounters(dir string) (Counters, error) {
 		return c, err
 	}
 	c.LimitHits = ParseLimitHits(s)
-	c.RestorePages, err = ReadRestorePages(dir)
+	c.RefaultPages, err = ReadRefaultPages(dir)
 	return c, err
 }
 
-// ReadRestorePages reads only the restore counters of memory.stat.
-func ReadRestorePages(dir string) (uint64, error) {
+// ReadRefaultPages reads only the restore counters of memory.stat.
+func ReadRefaultPages(dir string) (uint64, error) {
 	s, err := read(dir, "memory.stat")
 	if err != nil {
 		return 0, err
 	}
-	return ParseRestorePages(s), nil
+	return ParseRefaultPages(s), nil
 }
 
 // HasProcs reports whether cgroup.procs lists at least one process.

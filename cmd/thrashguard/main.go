@@ -35,7 +35,7 @@ func run(args []string) error {
 		interval = fs.Duration("interval", 10*time.Second, "time between two samples")
 		window   = fs.Duration("window", 300*time.Second, "time all conditions must hold for")
 		stall    = fs.Float64("stall", 10, "least memory stall in percent of the window (memory.pressure full)")
-		reread   = fs.Float64("reread", 1.0, "least restored memory per minute, in multiples of the limit")
+		reread   = fs.Float64("reread", 1.0, "least refaulted memory per minute, in multiples of the limit")
 		kill     = fs.Bool("kill", false, "write to cgroup.kill; without it decisions are only logged")
 		once     = fs.Bool("once", false, "sample twice, print the cgroups with the highest stall and reread, and exit")
 		onceWait = fs.Duration("once-wait", 20*time.Second, "time between the two samples of -once")

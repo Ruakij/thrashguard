@@ -38,7 +38,7 @@ type Config struct {
 	Window   time.Duration
 	// Stall is the least share (0..1) of the window with all tasks stalled on memory.
 	Stall float64
-	// Reread is the least number of limits restored per minute.
+	// Reread is the least number of limits refaulted per minute.
 	Reread   float64
 	PageSize uint64
 	// Kill enables the write to cgroup.kill. Without it decisions are only logged.
@@ -127,11 +127,11 @@ func (g *Guard) sample(root *cgroup.Node, now time.Time) []candidate {
 			seen[n.ID] = struct{}{}
 			cands = append(cands, candidate{n, limit})
 		case below:
-			pages, err := cgroup.ReadRestorePages(n.Dir)
+			pages, err := cgroup.ReadRefaultPages(n.Dir)
 			if err != nil {
 				break
 			}
-			g.tracker.Add(n.ID, decision.Sample{At: now, Counters: cgroup.Counters{RestorePages: pages}})
+			g.tracker.Add(n.ID, decision.Sample{At: now, Counters: cgroup.Counters{RefaultPages: pages}})
 			seen[n.ID] = struct{}{}
 		}
 		for _, c := range n.Children {
@@ -183,7 +183,7 @@ func protected(n *cgroup.Node) bool {
 }
 
 // target picks the cgroup to kill for a thrashing candidate: the candidate itself when it is a leaf, else
-// the leaf below it that restored the most pages over the window.
+// the leaf below it that refaulted the most pages over the window.
 func (g *Guard) target(c candidate) *cgroup.Node {
 	if c.node.Leaf() {
 		if protected(c.node) || !cgroup.HasProcs(c.node.Dir) {
@@ -197,7 +197,7 @@ func (g *Guard) target(c candidate) *cgroup.Node {
 		if protected(n) || !cgroup.HasProcs(n.Dir) {
 			return
 		}
-		if d := decision.RestoreDelta(g.tracker.Series(n.ID), g.cfg.Window); d > bestDelta {
+		if d := decision.RefaultDelta(g.tracker.Series(n.ID), g.cfg.Window); d > bestDelta {
 			best, bestDelta = n, d
 		}
 	})

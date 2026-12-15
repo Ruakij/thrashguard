@@ -50,7 +50,7 @@ func (c *cg) advance(stall, pages, hits uint64) {
 	c.hits += hits
 	c.put("memory.pressure", fmt.Sprintf("some avg10=0.00 avg60=0.00 avg300=0.00 total=%d\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=%d\n", c.stall*2, c.stall))
 	c.put("memory.events.local", fmt.Sprintf("low 0\nhigh 0\nmax %d\noom 0\noom_kill 0\n", c.hits))
-	c.put("memory.stat", fmt.Sprintf("anon 1000\nfile 2000\nworkingset_restore_file %d\n", c.pages))
+	c.put("memory.stat", fmt.Sprintf("anon 1000\nfile 2000\nworkingset_refault_file %d\n", c.pages))
 }
 
 type env struct {
@@ -227,16 +227,27 @@ func TestMissingMemoryStatKeys(t *testing.T) {
 	none := e.cgroup("system.slice/none.service", limit50, true)
 	// Only the file counter, as without swap: judged and killed.
 	ok := e.cgroup("system.slice/ok.service", limit50, true)
+	// Only the activated-page counters: they are not the signal, however large.
+	restore := e.cgroup("system.slice/restore.service", limit50, true)
+	// Only the anon counter: swap without file refaults still counts.
+	anon := e.cgroup("system.slice/anon.service", limit50, true)
 	for i := 0; i < 40; i++ {
 		e.step()
 		thrash(old)
 		thrash(none)
 		thrash(ok)
+		thrash(restore)
+		thrash(anon)
 		old.put("memory.stat", "anon 1000\nfile 2000\n")
 		_ = os.Remove(filepath.Join(none.dir, "memory.stat"))
+		restore.put("memory.stat", fmt.Sprintf("anon 1\nworkingset_restore_file %d\nworkingset_restore_anon %d\n", restore.pages, restore.pages))
+		anon.put("memory.stat", fmt.Sprintf("anon 1\nworkingset_refault_anon %d\n", anon.pages))
 	}
-	if killed(old) || killed(none) {
-		t.Fatalf("a cgroup without restore counters was killed\n%s", e.log)
+	if killed(old) || killed(none) || killed(restore) {
+		t.Fatalf("a cgroup without refault counters was killed\n%s", e.log)
+	}
+	if !killed(anon) {
+		t.Fatalf("a cgroup with only the anon refault counter was not killed\n%s", e.log)
 	}
 	if !killed(ok) {
 		t.Fatalf("a cgroup with only the file counter was not killed\n%s", e.log)
@@ -326,7 +337,7 @@ func TestNonLeafWithoutLeavesRestoringIsNotKilled(t *testing.T) {
 		light.advance(0, 0, 0)
 	}
 	if killed(heavy) || killed(light) || killed(pod) {
-		t.Fatalf("nothing restored below the pod, nothing to kill\n%s", e.log)
+		t.Fatalf("nothing refaulted below the pod, nothing to kill\n%s", e.log)
 	}
 }
 

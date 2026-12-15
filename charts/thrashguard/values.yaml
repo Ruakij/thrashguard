@@ -11,7 +11,7 @@ interval: 10s
 window: 5m
 # Percent of the window with all tasks stalled on memory.
 stall: 10
-# Restored memory per minute, in multiples of the limit.
+# Refaulted memory per minute, in multiples of the limit.
 reread: 1
 logLevel: info
 # More flags, for example ["--once-wait=30s"].

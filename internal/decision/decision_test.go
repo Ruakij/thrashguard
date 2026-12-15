@@ -20,7 +20,7 @@ var (
 	params = Params{Window: 300 * time.Second, Stall: 0.10, Reread: 1.0, PageSize: page}
 )
 
-// series builds samples every 10 s. Per step the cgroup is stalled for stallUs, restores pages and hits the
+// series builds samples every 10 s. Per step the cgroup is stalled for stallUs, refaults pages and hits the
 // limit hits times.
 func series(steps int, stallUs, pages, hits uint64) []Sample {
 	var out []Sample
@@ -28,7 +28,7 @@ func series(steps int, stallUs, pages, hits uint64) []Sample {
 	for i := 0; i <= steps; i++ {
 		out = append(out, Sample{At: t0.Add(time.Duration(i) * 10 * time.Second), Counters: c})
 		c.StallUs += stallUs
-		c.RestorePages += pages
+		c.RefaultPages += pages
 		c.LimitHits += hits
 	}
 	return out
@@ -72,10 +72,26 @@ func TestEvaluateRereadScalesWithWindow(t *testing.T) {
 	if v.Reread < 5.9 || v.Reread > 6.1 {
 		t.Fatalf("reread = %v, want about 6", v.Reread)
 	}
-	// A healthy database restores 4 GiB in a window: less than one limit of 4 GiB per minute.
+	// A healthy database refaults 4 GiB in a window: less than one limit of 4 GiB per minute.
 	v = Evaluate(params, 4096*mib, series(30, 2_500_000, 12_800, 1))
 	if v.Match {
 		t.Fatalf("a large limit with a small reread must not match: %+v", v)
+	}
+}
+
+// The thrash that motivated the tool: a 50Mi limit that refaults about 40 limits per minute, against a healthy
+// cgroup of the same size at 0.1 limit per minute.
+func TestEvaluateMotivatingNumbers(t *testing.T) {
+	pagesPerLimit := float64(limit / page)
+	perStep := func(limitsPerMinute float64) uint64 { return uint64(limitsPerMinute * pagesPerLimit / 6) }
+
+	v := Evaluate(params, limit, series(30, 2_500_000, perStep(40), 5))
+	if !v.Thrash || v.Reread < 39 || v.Reread > 41 {
+		t.Fatalf("40 limits per minute must thrash, reread about 40: %+v", v)
+	}
+	v = Evaluate(params, limit, series(30, 2_500_000, perStep(0.1), 5))
+	if v.Match || v.Reread < 0.09 || v.Reread > 0.11 {
+		t.Fatalf("0.1 limit per minute must not match, reread about 0.1: %+v", v)
 	}
 }
 
@@ -90,8 +106,8 @@ func TestEvaluateNeedsTwoSamples(t *testing.T) {
 
 func TestEvaluateCounterReset(t *testing.T) {
 	s := series(30, 2_500_000, 12_800, 5)
-	s[len(s)-1].RestorePages = 0
-	if v := Evaluate(params, limit, s); v.RestorePages != 0 || v.Thrash {
+	s[len(s)-1].RefaultPages = 0
+	if v := Evaluate(params, limit, s); v.RefaultPages != 0 || v.Thrash {
 		t.Fatalf("a counter that went backwards must count as zero: %+v", v)
 	}
 }
@@ -123,11 +139,11 @@ func TestTrackerRetainAndReset(t *testing.T) {
 	}
 }
 
-func TestRestoreDelta(t *testing.T) {
-	if got := RestoreDelta(series(30, 0, 10, 0), params.Window); got != 300 {
+func TestRefaultDelta(t *testing.T) {
+	if got := RefaultDelta(series(30, 0, 10, 0), params.Window); got != 300 {
 		t.Fatalf("delta = %d, want 300", got)
 	}
-	if got := RestoreDelta(series(0, 0, 10, 0), params.Window); got != 0 {
+	if got := RefaultDelta(series(0, 0, 10, 0), params.Window); got != 0 {
 		t.Fatalf("delta of one sample = %d", got)
 	}
 }

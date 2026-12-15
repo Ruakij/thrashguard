@@ -38,14 +38,14 @@ func TestParsePressureFull(t *testing.T) {
 	}
 }
 
-func TestParseRestorePagesToleratesMissingKeys(t *testing.T) {
-	if n := ParseRestorePages("anon 1\nworkingset_restore_file 40\nworkingset_restore_anon 2\n"); n != 42 {
+func TestParseRefaultPagesToleratesMissingKeys(t *testing.T) {
+	if n := ParseRefaultPages("anon 1\nworkingset_refault_file 40\nworkingset_refault_anon 2\n"); n != 42 {
 		t.Fatalf("got %d, want 42", n)
 	}
-	if n := ParseRestorePages("anon 1\nworkingset_restore_file 40\n"); n != 40 {
+	if n := ParseRefaultPages("anon 1\nworkingset_refault_file 40\n"); n != 40 {
 		t.Fatalf("without anon: got %d, want 40", n)
 	}
-	if n := ParseRestorePages("anon 1\n"); n != 0 {
+	if n := ParseRefaultPages("anon 1\n"); n != 0 {
 		t.Fatalf("without any key: got %d, want 0", n)
 	}
 }
@@ -163,7 +163,7 @@ func TestReadCounters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.StallUs != 5000 || c.LimitHits != 3 || c.RestorePages != 0 {
+	if c.StallUs != 5000 || c.LimitHits != 3 || c.RefaultPages != 0 {
 		t.Fatalf("got %+v", c)
 	}
 }

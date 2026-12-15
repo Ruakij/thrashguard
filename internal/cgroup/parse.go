@@ -13,9 +13,9 @@ type Counters struct {
 	// StallUs is the total time in microseconds in which all tasks of the cgroup were stalled on memory
 	// (the "full" line of memory.pressure).
 	StallUs uint64
-	// RestorePages counts pages that were reclaimed and read in again although they belonged to the
-	// working set (workingset_restore_file and workingset_restore_anon of memory.stat).
-	RestorePages uint64
+	// RefaultPages counts pages that were reclaimed and read in again although they belonged to the
+	// working set (workingset_refault_file and workingset_refault_anon of memory.stat).
+	RefaultPages uint64
 	// LimitHits counts how often the cgroup itself hit memory.max or memory.high (memory.events.local).
 	LimitHits uint64
 }
@@ -51,13 +51,13 @@ func ParsePressureFull(s string) (uint64, bool) {
 	return 0, false
 }
 
-// ParseRestorePages sums workingset_restore_file and workingset_restore_anon of memory.stat. Missing keys
+// ParseRefaultPages sums workingset_refault_file and workingset_refault_anon of memory.stat. Missing keys
 // count as zero: the anon counter does not exist without swap, and both are absent before kernel 5.9.
-func ParseRestorePages(s string) uint64 {
+func ParseRefaultPages(s string) uint64 {
 	var sum uint64
 	for _, line := range strings.Split(s, "\n") {
 		key, value, ok := strings.Cut(line, " ")
-		if !ok || (key != "workingset_restore_file" && key != "workingset_restore_anon") {
+		if !ok || (key != "workingset_refault_file" && key != "workingset_refault_anon") {
 			continue
 		}
 		if n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64); err == nil {

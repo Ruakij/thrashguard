@@ -30,7 +30,7 @@ A cgroup whose limit is below its file-backed working set is never OOM killed.
 At the limit the kernel drops file pages, the program's own code among them, and
 the process reads them from disk again. That frees enough memory each time, so
 `oom` in `memory.events` stays 0. A Go binary in a 50Mi limit does this for
-hours: `max` climbs, `workingset_restore_file` is huge, `memory.pressure` shows
+hours: `max` climbs, `workingset_refault_file` is huge, `memory.pressure` shows
 20 to 30 percent `full`, and the disk delivers tens of MB/s of reads.
 
 Nothing else on the node acts on that:
@@ -69,7 +69,7 @@ over a whole window, so a busy but healthy cgroup is left alone.
 ## Requirements
 
 - Linux 5.14 or newer for `cgroup.kill`, with cgroup v2 and PSI enabled.
-  `workingset_restore_*` in `memory.stat` needs 5.9 or newer.
+  `workingset_refault_*` in `memory.stat` needs 5.9 or newer.
 - systemd for the service, or Kubernetes with a node that mounts the cgroup tree
   at `/sys/fs/cgroup` (cgroup v2) for the DaemonSet.
 
@@ -128,7 +128,7 @@ which is the only view of the host's cgroup tree the pod has. It has no
 | `-interval` | `10s` | time between two samples |
 | `-window` | `5m` | time all conditions must hold for, at least two intervals |
 | `-stall` | `10` | least share of the window in percent in which all tasks of the cgroup were stalled on memory (`memory.pressure`, `full`, `total`) |
-| `-reread` | `1.0` | least restored memory per minute, in multiples of the limit |
+| `-reread` | `1.0` | least refaulted memory per minute, in multiples of the limit |
 | `-kill` | off | write to `cgroup.kill`, without it decisions are only logged |
 | `-once` | off | sample twice, print the table of the highest stall and reread, and exit |
 | `-once-wait` | `20s` | time between the two samples of `-once` |
@@ -150,15 +150,18 @@ client and a list of the pods of `NODE_NAME`, fetched for each decision.
    parents are skipped.
 3. Per candidate it keeps samples, keyed by the inode of the cgroup directory
    as systemd reuses paths: the `total=` of the `full` line of `memory.pressure`,
-   `workingset_restore_file` and `_anon` of `memory.stat` (a missing key counts
+   `workingset_refault_file` and `_anon` of `memory.stat` (a missing key counts
    as 0), and `max` plus `high` of `memory.events.local`, which counts only
-   hits of the cgroup's own limit.
+   hits of the cgroup's own limit. The refault counters count every page that
+   is read in again after the kernel evicted it. `workingset_restore_*` counts
+   only the pages that were active before the eviction, which is less sensitive
+   to a thrash of the whole working set, so it is not used.
 4. A candidate thrashes when its samples cover at least 95 percent of the
-   window and over that span the stall share reaches `-stall`, the restored
+   window and over that span the stall share reaches `-stall`, the refaulted
    pages times the page size reach `-reread` times the limit per minute, and
    the limit was hit at least once. The `avg10` of the pressure is not used.
 5. The target is the candidate itself when it is a leaf. Otherwise it is the
-   leaf below it with the most restored pages over the window that has
+   leaf below it with the most refaulted pages over the window that has
    processes. The root, cgroups with children and the Kubernetes `kubepods`
    and pod cgroups are never killed.
 6. Dry run logs `thrashing, would kill (dry run)`. With `-kill` the daemon
