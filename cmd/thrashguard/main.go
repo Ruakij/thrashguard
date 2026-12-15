@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -22,14 +23,47 @@ import (
 var version = "dev"
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:], newEnv())
+	stop()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "thrashguard:", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
+// env is everything run takes from the process around it, so that tests can replace it.
+type env struct {
+	getenv         func(string) string
+	stdout, stderr io.Writer
+	// checkRoot verifies the cgroup root before the first sample.
+	checkRoot func(root string) error
+	// inCluster builds the Kubernetes client for the node.
+	inCluster func(node string) (*kube.Client, error)
+	// protectSelf keeps the kernel OOM killer away from the guard.
+	protectSelf func(*slog.Logger)
+	pageSize    int
+}
+
+func newEnv() env {
+	return env{
+		getenv: os.Getenv, stdout: os.Stdout, stderr: os.Stderr,
+		checkRoot: func(root string) error {
+			if err := cgroup.CheckV2(root); err != nil {
+				return err
+			}
+			return cgroup.CheckPressure(root)
+		},
+		inCluster:   kube.InCluster,
+		protectSelf: protectSelf,
+		pageSize:    os.Getpagesize(),
+	}
+}
+
+// run parses the flags and runs the guard until the context ends.
+func run(ctx context.Context, args []string, e env) error {
 	fs := flag.NewFlagSet("thrashguard", flag.ContinueOnError)
+	fs.SetOutput(e.stderr)
 	var (
 		root     = fs.String("cgroup-root", "/sys/fs/cgroup", "mount point of the cgroup v2 hierarchy")
 		interval = fs.Duration("interval", 10*time.Second, "time between two samples")
@@ -50,7 +84,7 @@ func run(args []string) error {
 		return err
 	}
 	if *showVer {
-		fmt.Println(version)
+		fmt.Fprintln(e.stdout, version)
 		return nil
 	}
 
@@ -58,7 +92,7 @@ func run(args []string) error {
 	if err := level.UnmarshalText([]byte(*logLevel)); err != nil {
 		return fmt.Errorf("-log-level: %w", err)
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	log := slog.New(slog.NewTextHandler(e.stderr, &slog.HandlerOptions{Level: level}))
 
 	switch {
 	case *interval <= 0:
@@ -70,17 +104,14 @@ func run(args []string) error {
 	case *reread <= 0:
 		return errors.New("-reread must be positive")
 	}
-	if err := cgroup.CheckV2(*root); err != nil {
-		return err
-	}
-	if err := cgroup.CheckPressure(*root); err != nil {
+	if err := e.checkRoot(*root); err != nil {
 		return err
 	}
 
 	var enrich guard.Enricher
-	nodeName := os.Getenv("NODE_NAME")
-	if *k8s || (os.Getenv("KUBERNETES_SERVICE_HOST") != "" && nodeName != "") {
-		c, err := kube.InCluster(nodeName)
+	nodeName := e.getenv("NODE_NAME")
+	if *k8s || (e.getenv("KUBERNETES_SERVICE_HOST") != "" && nodeName != "") {
+		c, err := e.inCluster(nodeName)
 		if err != nil {
 			if *k8s {
 				return fmt.Errorf("kubernetes enrichment: %w", err)
@@ -97,18 +128,15 @@ func run(args []string) error {
 		Window:   *window,
 		Stall:    *stall / 100,
 		Reread:   *reread,
-		PageSize: uint64(os.Getpagesize()),
+		PageSize: uint64(e.pageSize),
 		Kill:     *kill,
 	}, log, enrich)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	if *once {
-		return g.Table(ctx, *onceWait, os.Stdout)
+		return g.Table(ctx, *onceWait, e.stdout)
 	}
 
-	protectSelf(log)
+	e.protectSelf(log)
 	log.Info("started", "version", version, "cgroup_root", *root, "interval", *interval, "window", *window,
 		"stall_pct", *stall, "reread_per_min", *reread, "kill", *kill, "kubernetes", enrich != nil)
 	if !*kill {
