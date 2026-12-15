@@ -19,7 +19,8 @@ import (
 	"time"
 )
 
-const serviceAccountDir = "/var/run/secrets/kubernetes.io/serviceaccount"
+// serviceAccountDir is a variable so that tests can point it at a temporary directory.
+var serviceAccountDir = "/var/run/secrets/kubernetes.io/serviceaccount"
 
 // Workload names the pod and container a cgroup belongs to. Container is empty for a pod level cgroup.
 type Workload struct {
@@ -184,6 +185,9 @@ func (c *Client) Resolve(ctx context.Context, rel string) (Workload, error) {
 // containerName finds the container with the ID, in the current or the last terminated state, since the
 // kubelet starts a killed container again right away.
 func containerName(p *podInfo, id string) string {
+	if id == "" {
+		return ""
+	}
 	for _, list := range [][]containerStatus{p.Status.ContainerStatuses, p.Status.InitContainerStatuses, p.Status.EphemeralContainerStatuses} {
 		for _, cs := range list {
 			if strings.HasSuffix(cs.ContainerID, "://"+id) || cs.ContainerID == id {
