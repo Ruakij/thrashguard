@@ -110,7 +110,8 @@ func NewTracker(window time.Duration) *Tracker {
 
 // Add appends a sample and drops the history that no sample of the window needs as baseline any more.
 func (t *Tracker) Add(id uint64, s Sample) {
-	cur := append(t.series[id], s)
+	cur := t.series[id]
+	cur = append(cur, s)
 	drop := 0
 	for drop+1 < len(cur) && s.At.Sub(cur[drop+1].At) >= t.window {
 		drop++

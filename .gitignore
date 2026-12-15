@@ -1,4 +1,11 @@
 /bin
 /dist
-.DS_Store
-.docs/
+.*
+!.gitignore
+!.githooks
+!.github
+!.dockerignore
+!.helmignore
+!.vscode/
+!.golangci.yml
+/coverage.out

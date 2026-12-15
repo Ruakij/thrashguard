@@ -1,0 +1,31 @@
+#!/bin/sh
+set -e
+
+go mod tidy -diff
+
+files=$(git diff --cached --name-only --diff-filter=ACM -- '*.go')
+[ -n "$files" ] || exit 0
+pkgs=$(echo "$files" | xargs -n1 dirname | sort -u | sed 's|^|./|')
+
+unformatted=$(gofmt -l $files)
+if [ -n "$unformatted" ]; then
+	echo "gofmt: $unformatted" >&2
+	exit 1
+fi
+
+# test/ holds Linux-only packages behind a build tag, which only the tagged vet below can load.
+host=$(echo "$pkgs" | grep -v '^\./test/' || true)
+
+# The guard is Linux-only at runtime, so vet and lint it as CI sees it as well.
+if [ -n "$host" ]; then
+	go vet $host
+	GOOS=linux go vet $host
+fi
+GOOS=linux go vet -tags cgrouptest,e2e $pkgs
+if [ -n "$host" ]; then
+	go test -race $host
+fi
+
+if command -v golangci-lint >/dev/null; then
+	GOOS=linux golangci-lint run $pkgs
+fi

@@ -1,5 +1,5 @@
 # Cross-compiling from the build platform, so a multi-arch build needs no emulated toolchain.
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 ARG TARGETARCH
 ARG version=dev
 WORKDIR /src
