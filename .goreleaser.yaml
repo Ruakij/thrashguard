@@ -2,6 +2,9 @@ version: 2
 
 project_name: thrashguard
 
+# Below the dist of the chart packages, so --clean leaves those alone.
+dist: dist/goreleaser
+
 builds:
   - id: thrashguard
     main: ./cmd/thrashguard

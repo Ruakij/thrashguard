@@ -1,0 +1,131 @@
+name: release
+
+# v1.2.3 is a release, anything with a suffix (v1.2.3-rc.1) a prerelease.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # {{version}} is the v-less tag the chart stamps as appVersion, a mismatch there is an
+      # ImagePullBackOff. major.minor and major are skipped for prereleases by the action itself.
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          # The v-less version, as goreleaser stamps it.
+          build-args: version=${{ steps.meta.outputs.version }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+
+  # One GitHub release per tag with the chart, the archives and the deb attached, the OCI chart, and for
+  # stable versions the index on gh-pages, all off the same tag so they cannot drift apart.
+  release:
+    runs-on: ubuntu-latest
+    needs: image
+    # Serialised because stable releases push to gh-pages.
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      # Full history also fetches gh-pages for the index update.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      # The tag is the single source of truth. Without this the chart would ship an appVersion, and
+      # therefore a default image tag, that was never pushed.
+      - name: Stamp the chart with the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          sed -i "s/^version: .*/version: ${version}/" charts/thrashguard/Chart.yaml
+          sed -i "s/^appVersion: .*/appVersion: \"${version}\"/" charts/thrashguard/Chart.yaml
+          prerelease=false
+          case "${version}" in *-*) prerelease=true ;; esac
+          sed -i "s|^\(  artifacthub.io/prerelease:\).*|\1 \"${prerelease}\"|" charts/thrashguard/Chart.yaml
+          helm lint charts/thrashguard
+          helm package charts/thrashguard -d dist
+      - name: Push chart to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # OCI references must be lowercase, and the owner login is not.
+          owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin <<<"${GITHUB_TOKEN}"
+          helm push dist/thrashguard-*.tgz "oci://ghcr.io/${owner}/charts"
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          case "${GITHUB_REF_NAME}" in
+            *-*) flags+=(--prerelease) ;;
+            # Notes for a stable release span back to the previous stable one, not to the last RC.
+            *)
+              prev=$(git tag -l 'v*' --sort=-v:refname | grep -v -- - | grep -vxF "${GITHUB_REF_NAME}" | head -1)
+              [ -n "${prev}" ] && flags+=(--notes-start-tag "${prev}")
+              ;;
+          esac
+          gh release create "${GITHUB_REF_NAME}" dist/thrashguard-*.tgz --verify-tag --generate-notes "${flags[@]}"
+      # Archives, deb and checksums for the systemd install, added to the release created above. The stamped
+      # Chart.yaml makes the tree dirty, which the validation would refuse.
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: "~> v2"
+          args: release --clean --skip=validate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Prereleases stay out of the index: it is what `helm repo add` resolves, and it should list stable
+      # versions.
+      - name: Add the chart to the Helm repository index
+        if: ${{ !contains(github.ref_name, '-') }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git worktree add pages origin/gh-pages
+          helm repo index dist --merge pages/index.yaml \
+            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          cp dist/index.yaml pages/index.yaml
+          # The landing page is rendered from the merged index. A rendering failure only costs the page: the
+          # index is what `helm repo add` resolves and is published anyway.
+          set -o pipefail
+          page=()
+          if yq -o=json pages/index.yaml | hack/render-helm-page.py hack/helm-page.html.tmpl > pages/index.html.new; then
+            mv pages/index.html.new pages/index.html
+            page=(index.html)
+          else
+            echo "::warning::landing page not rendered, publishing the index only"
+            rm -f pages/index.html.new
+          fi
+          cd pages
+          git add index.yaml "${page[@]}"
+          git commit -m "Add thrashguard ${GITHUB_REF_NAME#v}"
+          git push origin HEAD:gh-pages
