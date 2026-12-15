@@ -1,0 +1,221 @@
+# thrashguard
+
+[![Helm](https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fruakij.github.io%2Fthrashguard%2Findex.yaml&query=%24.entries%5B%27thrashguard%27%5D%5B0%5D.version&label=Helm&logo=helm&color=0F1689&prefix=v)](#helm)
+[![Linux](https://img.shields.io/badge/Linux-5.14%2B-FCC624?logo=linux&logoColor=black)](#requirements)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
+
+**Kills cgroups that thrash inside their own memory limit, which the kernel OOM
+killer never does.**
+
+A daemon for systemd hosts and a DaemonSet for Kubernetes nodes. It watches
+every cgroup that has a `memory.max` or `memory.high` and kills the ones that
+stall on memory and read their own working set from disk again and again,
+for minutes on end.
+
+## Contents
+- [Why](#why)
+- [Features](#features)
+- [Requirements](#requirements)
+- [Install](#install): [systemd](#systemd), [Helm](#helm)
+- [Configuration](#configuration)
+- [How it works](#how-it-works)
+- [Tuning](#tuning)
+- [Limitations](#limitations)
+- [Development](#development)
+- [License](#license)
+
+## Why
+
+A cgroup whose limit is below its file-backed working set is never OOM killed.
+At the limit the kernel drops file pages, the program's own code among them, and
+the process reads them from disk again. That frees enough memory each time, so
+`oom` in `memory.events` stays 0. A Go binary in a 50Mi limit does this for
+hours: `max` climbs, `workingset_restore_file` is huge, `memory.pressure` shows
+20 to 30 percent `full`, and the disk delivers tens of MB/s of reads.
+
+Nothing else on the node acts on that:
+
+- **systemd-oomd** needs `ManagedOOMMemoryPressure=` on each unit, and its
+  default of 60 percent pressure for 30 seconds has no check for rereads, so it
+  also kills a service that is only slow on a slow disk.
+- **kubelet** exposes PSI metrics, which are observation only.
+- **Kubernetes** has no per-container memory-pressure eviction. KEP-5986 proposed
+  it, and SIG Node preferred an external controller
+  ([kubernetes/enhancements#6398](https://github.com/kubernetes/enhancements/issues/6398)).
+- **earlyoom** and **nohang** watch memory of the whole system, not of a cgroup
+  below its limit.
+- **memory.high** (set by the Kubernetes MemoryQoS feature) throttles a cgroup
+  that exceeds it and never invokes the OOM killer, so a container can stay
+  throttled in a livelock.
+
+thrashguard kills only when stall, rereads and limit hits show up together
+over a whole window, so a busy but healthy cgroup is left alone.
+
+## Features
+
+- Judges each limited cgroup on a sliding window (5 minutes by default), by its
+  own cgroup ID: a restarted container starts a new window, and a cgroup is
+  only judged once its samples span 95 percent of the window.
+- Three conditions that all must hold: memory stall, rereads in relation to the
+  limit, and hits of the cgroup's own limit.
+- Kills with `cgroup.kill`, leaf cgroups only. A limit on the cgroup of a pod
+  kills the leaf below it that rereads the most.
+- Dry run by default.
+- On Kubernetes: names namespace, pod and container in the log and creates a
+  `ThrashKilled` event on the pod.
+- `-once` prints the cgroups with the highest stall and reread, for tuning.
+- One static binary, standard library only.
+
+## Requirements
+
+- Linux 5.14 or newer for `cgroup.kill`, with cgroup v2 and PSI enabled.
+  `workingset_restore_*` in `memory.stat` needs 5.9 or newer.
+- systemd for the service, or Kubernetes with a node that mounts the cgroup tree
+  at `/sys/fs/cgroup` (cgroup v2) for the DaemonSet.
+
+## Install
+
+### systemd
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Ruakij/thrashguard/main/install.sh | sudo sh
+```
+
+The script downloads the archive for the machine from the latest release,
+checks it against `checksums.txt`, and installs `/usr/local/bin/thrashguard`,
+the unit and `/etc/default/thrashguard`. `--binary PATH` installs a local
+binary from a checkout, `--version X.Y.Z` pins a release and `--uninstall`
+removes the service. A `.deb` is attached to each release as well.
+
+The service starts as a dry run and logs what it would kill:
+
+```sh
+journalctl -u thrashguard -f
+```
+
+To enable the kills, set `THRASHGUARD_ARGS=-kill` in `/etc/default/thrashguard`
+and run `systemctl restart thrashguard`.
+
+### Helm
+
+```sh
+helm repo add thrashguard https://ruakij.github.io/thrashguard
+helm repo update
+helm install thrashguard thrashguard/thrashguard -n kube-system
+```
+
+Or from the OCI registry, which is also where prereleases go:
+
+```sh
+helm install thrashguard oci://ghcr.io/ruakij/charts/thrashguard -n kube-system
+```
+
+The chart is a dry run as well. `--set dryRun=false` enables the kills, and
+thresholds are values, see [values.yaml](charts/thrashguard/values.yaml).
+
+The DaemonSet runs as root with a read-only root filesystem and all
+capabilities dropped except `DAC_OVERRIDE`. The capability is for cgroups
+delegated to another uid: they are owned by that uid, and root without it gets
+`EACCES` on their `cgroup.kill`. cgroups owned by root need no capability. The node's `/sys/fs/cgroup` is mounted at `/host/sys/fs/cgroup`,
+which is the only view of the host's cgroup tree the pod has. It has no
+`hostPID`. The ClusterRole can list pods and create events.
+
+## Configuration
+
+| Flag | Default | |
+|---|---|---|
+| `-cgroup-root` | `/sys/fs/cgroup` | root of the cgroup v2 hierarchy. The daemon refuses to start unless the path is on a `cgroup2` filesystem and has a readable `memory.pressure` (PSI enabled) |
+| `-interval` | `10s` | time between two samples |
+| `-window` | `5m` | time all conditions must hold for, at least two intervals |
+| `-stall` | `10` | least share of the window in percent in which all tasks of the cgroup were stalled on memory (`memory.pressure`, `full`, `total`) |
+| `-reread` | `1.0` | least restored memory per minute, in multiples of the limit |
+| `-kill` | off | write to `cgroup.kill`, without it decisions are only logged |
+| `-once` | off | sample twice, print the table of the highest stall and reread, and exit |
+| `-once-wait` | `20s` | time between the two samples of `-once` |
+| `-kubernetes` | auto | fail unless Kubernetes enrichment works. Without the flag it is on when `KUBERNETES_SERVICE_HOST` and `NODE_NAME` are set |
+| `-log-level` | `info` | `debug` also logs a `candidate` line per limited cgroup and poll |
+| `-version` | | print the version |
+
+The pod lookup uses the service account token and CA of the pod, a plain HTTP
+client and a list of the pods of `NODE_NAME`, fetched for each decision.
+
+## How it works
+
+1. At start the daemon checks that the cgroup root is on a cgroup2 filesystem
+   and has a readable `memory.pressure`, and lowers its own `oom_score_adj` to -1000 where it may.
+2. Every interval it walks the cgroup tree. A cgroup whose own `memory.max` or
+   `memory.high` is not `max` is a candidate, and the smaller of the two is its
+   limit. A limited cgroup with children is a candidate only when it is the
+   cgroup of a pod. `kubepods.slice`, its qos slices, `system.slice` and other
+   parents are skipped.
+3. Per candidate it keeps samples, keyed by the inode of the cgroup directory
+   as systemd reuses paths: the `total=` of the `full` line of `memory.pressure`,
+   `workingset_restore_file` and `_anon` of `memory.stat` (a missing key counts
+   as 0), and `max` plus `high` of `memory.events.local`, which counts only
+   hits of the cgroup's own limit.
+4. A candidate thrashes when its samples cover at least 95 percent of the
+   window and over that span the stall share reaches `-stall`, the restored
+   pages times the page size reach `-reread` times the limit per minute, and
+   the limit was hit at least once. The `avg10` of the pressure is not used.
+5. The target is the candidate itself when it is a leaf. Otherwise it is the
+   leaf below it with the most restored pages over the window that has
+   processes. The root, cgroups with children and the Kubernetes `kubepods`
+   and pod cgroups are never killed.
+6. Dry run logs `thrashing, would kill (dry run)`. With `-kill` the daemon
+   writes `1` to `cgroup.kill` of the target and logs `thrashing, killed` with
+   cgroup, limit, stall, reread rate and window. The directory is opened first
+   and its inode must still be the judged one, and `cgroup.kill` is opened
+   relative to it, so a path that systemd reused is never killed. A cgroup that
+   vanished in between is not an error.
+7. On Kubernetes the cgroup path is mapped to pod UID and container ID, for the
+   systemd driver (`kubepods-<qos>-pod<uid>.slice/<runtime>-<id>.scope` with
+   `cri-containerd`, `crio` or `docker`) and the cgroupfs driver
+   (`/kubepods/<qos>/pod<uid>/<id>`). The log line gets namespace, pod and
+   container, and a kill creates a `Warning` event with reason `ThrashKilled` on
+   the pod. The lookup runs after the kill, and its failures never matter.
+8. After a decision the cgroup earns a new window, so a limit on a parent does
+   not kill one leaf per poll.
+
+## Tuning
+
+```sh
+thrashguard -once
+```
+
+samples twice, 20 seconds apart, and prints the limited cgroups with the
+highest stall, their reread per minute, limit hits and whether all three
+conditions hold. On a node with a healthy workload the rows should be far
+below the thresholds. In a container, `-cgroup-root` points at the mounted host
+tree.
+
+## Limitations
+
+- A cgroup with neither `memory.max` nor `memory.high` is never touched.
+- A limited cgroup with children is judged only at pod level. A limit on
+  another parent, such as a systemd slice or a service with several cgroups
+  below it, while the children are unlimited, is not covered.
+- A node-wide thrash under a global memory shortage is not covered. That is a
+  job for earlyoom, nohang or systemd-oomd.
+- A kill ends the processes with `SIGKILL`. Kubernetes shows exit code 137,
+  not `OOMKilled`, and the usual restart back-off (`CrashLoopBackOff`)
+  applies.
+- A policy such as SELinux or AppArmor that denies the write to `cgroup.kill`
+  shows up as a `kill failed` log line.
+
+## Development
+
+```sh
+make test    # go test -race ./...
+make vet     # go vet for the host and for linux
+make build   # static binaries in bin/ for linux/amd64 and linux/arm64
+make chart   # helm lint and template
+```
+
+Releases are built by goreleaser (archives, `.deb`, checksums), the workflow
+pushes the image to `ghcr.io/ruakij/thrashguard` and the chart to the OCI
+registry and the Helm repository.
+
+## License
+
+GPL-3.0-or-later, see [LICENSE](LICENSE). Every Go file carries an
+`SPDX-License-Identifier: GPL-3.0-or-later` header.
