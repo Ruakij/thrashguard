@@ -208,11 +208,27 @@ tree.
 ## Development
 
 ```sh
-make test    # go test -race ./...
-make vet     # go vet for the host and for linux
-make build   # static binaries in bin/ for linux/amd64 and linux/arm64
-make chart   # helm lint and template
+git config core.hooksPath .githooks   # once: gofmt, vet, tests of the changed packages and the linter on commit
+
+make test         # go test -race ./...
+make cover        # the same with a coverage profile in coverage.out and the total
+make vet          # go vet for the host and for linux, including the test tags
+make lint         # the golangci-lint version pinned in hack/golangci-lint.version, run for linux
+make fuzz         # the parser fuzz targets, FUZZTIME=30s each
+make build        # static binaries in bin/ for linux/amd64 and linux/arm64
+make chart        # helm lint and template
+make test-cgroup  # tests against real cgroups, in a privileged container
+make e2e          # a real thrash and a healthy control, in a privileged container
 ```
+
+`make test-cgroup` and `make e2e` need Docker and a Linux kernel with cgroup v2, `memory.pressure` and
+`cgroup.kill` (5.14). On macOS Docker runs them inside Colima or Docker Desktop. The container is started with
+`--privileged --cgroupns=host` so that the tests can create cgroups below `/sys/fs/cgroup`. Both tests skip
+instead of failing when the host cannot do that.
+
+The e2e test (`test/e2e`, build tag `e2e`) builds the binary and starts two processes in cgroups with a
+`memory.max` of 40 MiB: one reads a 150 MiB file in a loop, the other an 8 MiB file. The guard runs with
+`-window 20s -kill`. The first process must die by SIGKILL, the second must survive.
 
 Releases are built by goreleaser (archives, `.deb`, checksums), the workflow
 pushes the image to `ghcr.io/ruakij/thrashguard` and the chart to the OCI

@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A CVE published after a merge is still our problem, so rescan daily.
+  schedule:
+    - cron: "0 4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -22,18 +25,98 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: gofmt -l cmd internal | tee /dev/stderr | (! read -r)
+      - run: gofmt -l cmd internal test | tee /dev/stderr | (! read -r)
+      - run: go mod tidy -diff
       - run: go vet ./...
-      - run: go test -race ./...
+      - name: go vet (Linux-only files and test tags)
+        run: GOOS=linux go vet -tags cgrouptest,e2e ./...
+      # No threshold: the numbers go to the job summary, a gate would only invite tests that execute lines.
+      - name: go test -race with coverage
+        run: |
+          make cover | tee cover.txt
+          {
+            echo '### Coverage'
+            echo '```'
+            go test -count=1 -cover ./... | grep -v 'no test files'
+            tail -n 1 cover.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - run: make build
+      # Read from a plain file so it can be bumped without a token carrying the
+      # workflow scope.
+      - id: lint-version
+        run: echo "version=$(cat hack/golangci-lint.version)" >> "$GITHUB_OUTPUT"
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ steps.lint-version.outputs.version }}
+
+  fuzz:
+    runs-on: ubuntu-latest
+    # Fuzzing unchanged code finds less each time; the daily run is for CVEs.
+    if: github.event_name != 'schedule'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Fuzzing is cumulative: each run starts from the corpus of the ones before.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build/fuzz
+          key: ${{ github.job }}-${{ github.run_id }}
+          restore-keys: ${{ github.job }}-
+      - run: make fuzz
+      # Commit a failing input to testdata/fuzz to keep it as a regression test.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ github.job }}-failing-input
+          path: "**/testdata/fuzz/"
+
+  # Real cgroups, a real cgroup.kill and a real thrash. The runner is a VM with its own kernel, so a privileged
+  # container is enough.
+  cgroup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: make test-cgroup
+      - run: make e2e
 
   helm:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - run: helm lint charts/thrashguard
       - run: helm template ci charts/thrashguard --set dryRun=false > /dev/null
+      - uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
+      # The released chart version comes from the git tag, not Chart.yaml, so
+      # demanding a version bump per chart change would be asking for a no-op edit.
+      - run: ct lint --target-branch ${{ github.event.repository.default_branch }} --chart-dirs charts --check-version-increment=false
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Reachability-aware, so it only fails on vulnerabilities we actually call.
+      # It installs its own Go, hence no setup-go step; go-version-input must be
+      # cleared or it collides with go-version-file.
+      - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          go-version-file: go.mod
+          go-version-input: ""
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
 
   scripts:
     runs-on: ubuntu-latest
