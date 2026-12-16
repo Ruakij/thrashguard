@@ -232,7 +232,7 @@ func TestRunKillsAThrasherEndToEnd(t *testing.T) {
 	f.drive(t)
 
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, append([]string{"-cgroup-root", f.root, "-kill"}, fastFlags...), e) }()
+	go func() { done <- run(ctx, append([]string{"-cgroup-root", f.root}, fastFlags...), e) }()
 	waitFor(t, "the kill", f.killed)
 	cancel()
 	if err := <-done; err != nil {
@@ -260,7 +260,7 @@ func TestRunDryRunDoesNotKill(t *testing.T) {
 	f.drive(t)
 
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, append([]string{"-cgroup-root", f.root}, fastFlags...), e) }()
+	go func() { done <- run(ctx, append([]string{"-cgroup-root", f.root, "-kill=false"}, fastFlags...), e) }()
 	waitFor(t, "the dry run decision", func() bool { return strings.Contains(errOut.String(), "would kill (dry run)") })
 	cancel()
 	if err := <-done; err != nil {

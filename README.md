@@ -60,7 +60,7 @@ over a whole window, so a busy but healthy cgroup is left alone.
   limit, and hits of the cgroup's own limit.
 - Kills with `cgroup.kill`, leaf cgroups only. A limit on the cgroup of a pod
   kills the leaf below it that rereads the most.
-- Dry run by default.
+- Kills by default. `-kill=false` is a dry run that only logs the decisions.
 - On Kubernetes: names namespace, pod and container in the log and creates a
   `ThrashKilled` event on the pod.
 - `-once` prints the cgroups with the highest stall and reread, for tuning.
@@ -87,14 +87,14 @@ the unit and `/etc/default/thrashguard`. `--binary PATH` installs a local
 binary from a checkout, `--version X.Y.Z` pins a release and `--uninstall`
 removes the service. A `.deb` is attached to each release as well.
 
-The service starts as a dry run and logs what it would kill:
+The service starts with the kills enabled and logs every decision:
 
 ```sh
 journalctl -u thrashguard -f
 ```
 
-To enable the kills, set `THRASHGUARD_ARGS=-kill` in `/etc/default/thrashguard`
-and run `systemctl restart thrashguard`.
+To only log what it would kill, set `THRASHGUARD_ARGS=-kill=false` in
+`/etc/default/thrashguard` and run `systemctl restart thrashguard`.
 
 ### Helm
 
@@ -110,7 +110,7 @@ Or from the OCI registry, which is also where prereleases go:
 helm install thrashguard oci://ghcr.io/ruakij/charts/thrashguard -n kube-system
 ```
 
-The chart is a dry run as well. `--set dryRun=false` enables the kills, and
+The chart kills as well. `--set dryRun=true` only logs the decisions, and
 thresholds are values, see [values.yaml](charts/thrashguard/values.yaml).
 
 The DaemonSet runs as root with a read-only root filesystem and all
@@ -129,7 +129,7 @@ which is the only view of the host's cgroup tree the pod has. It has no
 | `-window` | `5m` | time all conditions must hold for, at least two intervals |
 | `-stall` | `10` | least share of the window in percent in which all tasks of the cgroup were stalled on memory (`memory.pressure`, `full`, `total`) |
 | `-reread` | `1.0` | least refaulted memory per minute, in multiples of the limit |
-| `-kill` | off | write to `cgroup.kill`, without it decisions are only logged |
+| `-kill` | on | write to `cgroup.kill`, `-kill=false` only logs the decisions (dry run) |
 | `-once` | off | sample twice, print the table of the highest stall and reread, and exit |
 | `-once-wait` | `20s` | time between the two samples of `-once` |
 | `-kubernetes` | auto | fail unless Kubernetes enrichment works. Without the flag it is on when `KUBERNETES_SERVICE_HOST` and `NODE_NAME` are set |
@@ -164,7 +164,7 @@ client and a list of the pods of `NODE_NAME`, fetched for each decision.
    leaf below it with the most refaulted pages over the window that has
    processes. The root, cgroups with children and the Kubernetes `kubepods`
    and pod cgroups are never killed.
-6. Dry run logs `thrashing, would kill (dry run)`. With `-kill` the daemon
+6. With `-kill=false` the daemon logs `thrashing, would kill (dry run)`. Otherwise it
    writes `1` to `cgroup.kill` of the target and logs `thrashing, killed` with
    cgroup, limit, stall, reread rate and window. The directory is opened first
    and its inode must still be the judged one, and `cgroup.kill` is opened

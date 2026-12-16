@@ -5,7 +5,7 @@ After=local-fs.target
 
 [Service]
 Type=simple
-# Without arguments the guard only logs what it would kill. THRASHGUARD_ARGS=-kill enables the kills.
+# Without arguments the guard kills thrashing cgroups. THRASHGUARD_ARGS=-kill=false only logs the decisions.
 EnvironmentFile=-/etc/default/thrashguard
 ExecStart=/usr/local/bin/thrashguard $THRASHGUARD_ARGS
 Restart=always

@@ -1,6 +1,6 @@
-# Arguments of thrashguard, see thrashguard -h. Empty is a dry run that only logs what would be killed.
-# Enable the kills with:
-#   THRASHGUARD_ARGS=-kill
+# Arguments of thrashguard, see thrashguard -h. Empty kills thrashing cgroups with the default thresholds.
+# Only log what would be killed (dry run):
+#   THRASHGUARD_ARGS=-kill=false
 # Thresholds, with their defaults:
-#   THRASHGUARD_ARGS=-kill -window=5m -stall=10 -reread=1
+#   THRASHGUARD_ARGS=-window=5m -stall=10 -reread=1
 THRASHGUARD_ARGS=

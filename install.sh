@@ -104,11 +104,11 @@ systemctl enable --now thrashguard.service
 systemctl restart thrashguard.service
 
 cat <<EOF2
-thrashguard runs as a dry run: it only logs what it would kill.
+thrashguard kills cgroups that thrash inside their memory limit and logs every decision.
 
   journalctl -u thrashguard -f
 
-To enable the kills, set THRASHGUARD_ARGS=-kill in $DEFAULTS and run
+To only log what it would kill, set THRASHGUARD_ARGS=-kill=false in $DEFAULTS and run
   systemctl restart thrashguard
 To see the cgroups with the highest stall and reread for tuning:
   $BIN -once

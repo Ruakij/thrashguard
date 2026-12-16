@@ -55,9 +55,7 @@ spec:
             - {{ printf "--stall=%v" .Values.stall | quote }}
             - {{ printf "--reread=%v" .Values.reread | quote }}
             - {{ printf "--log-level=%s" .Values.logLevel | quote }}
-            {{- if not .Values.dryRun }}
-            - "--kill"
-            {{- end }}
+            - {{ printf "--kill=%t" (not .Values.dryRun) | quote }}
             {{- range .Values.extraArgs }}
             - {{ . | quote }}
             {{- end }}

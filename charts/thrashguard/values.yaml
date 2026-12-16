@@ -3,8 +3,8 @@ image:
   tag: "" # defaults to the chart appVersion
   pullPolicy: IfNotPresent
 
-# Only log what would be killed. Check the log of a few days before it is set to false.
-dryRun: true
+# Only log what would be killed.
+dryRun: false
 
 # Flags of the guard, see the configuration table in the README.
 interval: 10s

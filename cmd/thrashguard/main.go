@@ -70,7 +70,7 @@ func run(ctx context.Context, args []string, e env) error {
 		window   = fs.Duration("window", 300*time.Second, "time all conditions must hold for")
 		stall    = fs.Float64("stall", 10, "least memory stall in percent of the window (memory.pressure full)")
 		reread   = fs.Float64("reread", 1.0, "least refaulted memory per minute, in multiples of the limit")
-		kill     = fs.Bool("kill", false, "write to cgroup.kill; without it decisions are only logged")
+		kill     = fs.Bool("kill", true, "write to cgroup.kill; -kill=false only logs the decisions (dry run)")
 		once     = fs.Bool("once", false, "sample twice, print the cgroups with the highest stall and reread, and exit")
 		onceWait = fs.Duration("once-wait", 20*time.Second, "time between the two samples of -once")
 		k8s      = fs.Bool("kubernetes", false, "require Kubernetes enrichment, which is otherwise used when KUBERNETES_SERVICE_HOST and NODE_NAME are set")
@@ -140,7 +140,7 @@ func run(ctx context.Context, args []string, e env) error {
 	log.Info("started", "version", version, "cgroup_root", *root, "interval", *interval, "window", *window,
 		"stall_pct", *stall, "reread_per_min", *reread, "kill", *kill, "kubernetes", enrich != nil)
 	if !*kill {
-		log.Info("dry run: decisions are only logged, -kill enables the kills")
+		log.Info("dry run: decisions are only logged, -kill=true enables the kills")
 	}
 	g.Run(ctx)
 	return nil
