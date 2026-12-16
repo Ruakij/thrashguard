@@ -207,7 +207,9 @@ func TestThrashingCgroupIsKilledAndAHealthyOneSurvives(t *testing.T) {
 
 	var log syncBuffer
 	ctx, cancel := context.WithCancel(context.Background())
-	guard := exec.CommandContext(ctx, bin, "-cgroup-root", dir, "-interval", "1s", "-window", "20s", "-kill", "-log-level", "debug")
+	// The stall threshold is low because a fast disk (CI runners, NVMe) serves the rereads with a stall of only about
+	// 0.4%; the rereads and limit hits still separate the thrasher from the control, which has none.
+	guard := exec.CommandContext(ctx, bin, "-cgroup-root", dir, "-interval", "1s", "-window", "20s", "-stall", "0.05", "-kill", "-log-level", "debug")
 	guard.Stderr, guard.Stdout = &log, &log
 	if err := guard.Start(); err != nil {
 		t.Fatal(err)
