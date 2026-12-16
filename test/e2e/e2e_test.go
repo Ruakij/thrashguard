@@ -42,7 +42,9 @@ func TestMain(m *testing.M) {
 }
 
 // reader creates the file inside the cgroup, so that its page cache is charged to it, then reads it round and
-// round. A file larger than memory.max can never stay cached: every pass evicts what the next pass needs.
+// round. A file larger than memory.max can never stay cached: every pass evicts what the next pass needs. Each chunk
+// is synced, because dirty pages cannot be reclaimed: on a slow disk the cgroup would hit the real OOM killer
+// while writing instead of thrashing while reading.
 func reader(path string, size int) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -55,6 +57,10 @@ func reader(path string, size int) {
 	}
 	for written := 0; written < size; written += len(chunk) {
 		if _, err := f.Write(chunk); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		if err := f.Sync(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
