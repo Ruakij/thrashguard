@@ -33,7 +33,6 @@ type cg struct {
 	t                  *testing.T
 	dir                string
 	stall, pages, hits uint64
-	noAnon             bool
 }
 
 func (c *cg) put(name, content string) {

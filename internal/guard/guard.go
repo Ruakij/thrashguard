@@ -104,7 +104,7 @@ func judged(n *cgroup.Node) bool {
 	return n.Leaf() || kube.PodLevel(n.Rel)
 }
 
-// sample reads the counters of every limited cgroup that is judged, and the restore counter of everything
+// sample reads the counters of every limited cgroup that is judged, and the refault counter of everything
 // below a pod level one, as that ranks its leaves.
 func (g *Guard) sample(root *cgroup.Node, now time.Time) []candidate {
 	var cands []candidate
