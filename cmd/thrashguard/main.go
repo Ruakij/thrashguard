@@ -83,6 +83,11 @@ func run(ctx context.Context, args []string, e env) error {
 		}
 		return err
 	}
+	// Parsing stops at the first argument that is no flag, so "-kill false" would leave the kills on and drop
+	// every flag behind it.
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q, a boolean flag takes its value as -kill=false", fs.Arg(0))
+	}
 	if *showVer {
 		fmt.Fprintln(e.stdout, version)
 		return nil

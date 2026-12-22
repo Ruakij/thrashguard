@@ -96,6 +96,9 @@ func TestFlagAndValidationErrors(t *testing.T) {
 		wantErr string
 	}{
 		{"unknown flag", []string{"-nope"}, "flag provided but not defined"},
+		{"boolean value after a space", []string{"-kill", "false"}, `unexpected argument "false"`},
+		{"flags behind a stray argument", []string{"-kill", "false", "-window", "10m"}, `unexpected argument "false"`},
+		{"stray argument first", []string{"dryrun", "-kill=false"}, `unexpected argument "dryrun"`},
 		{"not a duration", []string{"-interval", "soon"}, "invalid value"},
 		{"not a number", []string{"-stall", "many"}, "invalid value"},
 		{"bad log level", []string{"-log-level", "loud"}, "-log-level"},
@@ -111,7 +114,10 @@ func TestFlagAndValidationErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			e, _, _ := testEnv()
 			e.checkRoot = func(string) error { t.Error("the root was checked before the flags were valid"); return nil }
-			err := run(context.Background(), tt.args, e)
+			// Canceled, so arguments that are accepted by mistake end the run instead of hanging the test.
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			err := run(ctx, tt.args, e)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("got %v, want an error with %q", err, tt.wantErr)
 			}
