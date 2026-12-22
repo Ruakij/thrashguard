@@ -13,6 +13,10 @@ import (
 // MinCoverage is the share of the window that the samples of one cgroup must span before it can be judged.
 const MinCoverage = 0.95
 
+// recentShare is the divisor of the window that gives its recent end, over which the conditions must hold
+// as well. The averages over the window alone stay high long after a short, heavy thrash is over.
+const recentShare = 5
+
 // Sample is the state of one cgroup at one moment.
 type Sample struct {
 	At time.Time
@@ -43,7 +47,8 @@ type Verdict struct {
 	Reread       float64
 	RefaultPages uint64
 	LimitHits    uint64
-	// Match is true when all three conditions hold, whatever the coverage.
+	// Match is true when all three conditions hold over Span and over the recent end of the window, whatever
+	// the coverage.
 	Match bool
 	// Thrash is Match on a covered window.
 	Thrash bool
@@ -68,6 +73,27 @@ func sub(a, b uint64) uint64 {
 	return a - b
 }
 
+// rates is what happened to a cgroup between two of its samples.
+type rates struct {
+	stall, reread   float64
+	pages, limitHit uint64
+}
+
+func between(p Params, limit uint64, from, to Sample) rates {
+	span := to.At.Sub(from.At)
+	r := rates{
+		stall:    float64(sub(to.StallUs, from.StallUs)) / float64(span.Microseconds()),
+		pages:    sub(to.RefaultPages, from.RefaultPages),
+		limitHit: sub(to.LimitHits, from.LimitHits),
+	}
+	r.reread = float64(r.pages) * float64(p.PageSize) / float64(limit) / span.Minutes()
+	return r
+}
+
+func (r rates) thrashing(p Params) bool {
+	return r.stall >= p.Stall && r.reread >= p.Reread && r.limitHit > 0
+}
+
 // Evaluate judges a cgroup with the given limit in bytes. Samples are ordered oldest first and all belong
 // to the same cgroup ID.
 func Evaluate(p Params, limit uint64, s []Sample) Verdict {
@@ -80,11 +106,10 @@ func Evaluate(p Params, limit uint64, s []Sample) Verdict {
 		return Verdict{}
 	}
 	v.Covered = v.Span.Seconds() >= MinCoverage*p.Window.Seconds()
-	v.Stall = float64(sub(cur.StallUs, base.StallUs)) / float64(v.Span.Microseconds())
-	v.RefaultPages = sub(cur.RefaultPages, base.RefaultPages)
-	v.LimitHits = sub(cur.LimitHits, base.LimitHits)
-	v.Reread = float64(v.RefaultPages) * float64(p.PageSize) / float64(limit) / v.Span.Minutes()
-	v.Match = v.Stall >= p.Stall && v.Reread >= p.Reread && v.LimitHits > 0
+	whole := between(p, limit, base, cur)
+	v.Stall, v.Reread, v.RefaultPages, v.LimitHits = whole.stall, whole.reread, whole.pages, whole.limitHit
+	recent := between(p, limit, baseline(s, p.Window/recentShare), cur)
+	v.Match = whole.thrashing(p) && recent.thrashing(p)
 	v.Thrash = v.Covered && v.Match
 	return v
 }

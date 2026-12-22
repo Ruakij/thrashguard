@@ -126,7 +126,7 @@ which is the only view of the host's cgroup tree the pod has. It has no
 |---|---|---|
 | `-cgroup-root` | `/sys/fs/cgroup` | root of the cgroup v2 hierarchy. The daemon refuses to start unless the path is on a `cgroup2` filesystem and has a readable `memory.pressure` (PSI enabled) |
 | `-interval` | `10s` | time between two samples |
-| `-window` | `5m` | time all conditions must hold for, at least two intervals |
+| `-window` | `5m` | time all conditions must hold for, on average and in its last fifth, at least two intervals |
 | `-stall` | `10` | least share of the window in percent in which all tasks of the cgroup were stalled on memory (`memory.pressure`, `full`, `total`) |
 | `-reread` | `1.0` | least refaulted memory per minute, in multiples of the limit |
 | `-kill` | on | write to `cgroup.kill`, `-kill=false` only logs the decisions (dry run) |
@@ -159,7 +159,9 @@ client and a list of the pods of `NODE_NAME`, fetched for each decision.
 4. A candidate thrashes when its samples cover at least 95 percent of the
    window and over that span the stall share reaches `-stall`, the refaulted
    pages times the page size reach `-reread` times the limit per minute, and
-   the limit was hit at least once. The `avg10` of the pressure is not used.
+   the limit was hit at least once. All three must also be true over the last
+   fifth of the window, so a cgroup that has recovered is left alone although
+   its averages are still high. The `avg10` of the pressure is not used.
 5. The target is the candidate itself when it is a leaf. Otherwise it is the
    leaf below it with the most refaulted pages over the window that has
    processes. The root, cgroups with children and the Kubernetes `kubepods`

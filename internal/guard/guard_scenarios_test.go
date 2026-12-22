@@ -117,6 +117,46 @@ func TestStallIsAveragedOverTheWindow(t *testing.T) {
 	}
 }
 
+// A short, heavy thrash keeps the averages over the window above the thresholds long after it is over.
+func TestARecoveredCgroupIsNotKilled(t *testing.T) {
+	for name, tt := range map[string]struct {
+		thrashTicks int
+		thrash      func(*cg)
+		recover     func(*cg)
+	}{
+		"60 s at 60% stall, then idle": {
+			thrashTicks: 6,
+			thrash:      func(c *cg) { c.advance(6_000_000, 12_800*2, 5) },
+			recover:     func(c *cg) { c.advance(0, 0, 0) },
+		},
+		"the limit is raised after 4 minutes": {
+			thrashTicks: 24,
+			thrash:      thrash,
+			recover: func(c *cg) {
+				c.put("memory.max", "104857600\n")
+				c.advance(0, 0, 0)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, true, nil)
+			c := e.cgroup("system.slice/a.service", limit50, true)
+			e.step()
+			for i := 1; i <= 80; i++ {
+				if i <= tt.thrashTicks {
+					tt.thrash(c)
+				} else {
+					tt.recover(c)
+				}
+				e.step()
+				if killed(c) {
+					t.Fatalf("killed at %ds\n%s", i*10, e.log)
+				}
+			}
+		})
+	}
+}
+
 func TestCounterThatGoesBackwardsIsNoThrash(t *testing.T) {
 	e := newEnv(t, true, nil)
 	c := e.cgroup("system.slice/cscli.service", limit50, true)
