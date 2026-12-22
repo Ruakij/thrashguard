@@ -21,6 +21,8 @@ const recentShare = 5
 type Sample struct {
 	At time.Time
 	cgroup.Counters
+	// Partial is a sample with the refaulted pages only, which ranks a cgroup and is no baseline to judge it.
+	Partial bool
 }
 
 // Params are the thresholds.
@@ -136,6 +138,10 @@ func NewTracker(window time.Duration) *Tracker {
 // Add appends a sample and drops the history that no sample of the window needs as baseline any more.
 func (t *Tracker) Add(id uint64, s Sample) {
 	cur := t.series[id]
+	// The zeros of a partial sample would count everything since the start of the cgroup as new.
+	if n := len(cur); n > 0 && cur[n-1].Partial && !s.Partial {
+		cur = cur[:0]
+	}
 	cur = append(cur, s)
 	drop := 0
 	for drop+1 < len(cur) && s.At.Sub(cur[drop+1].At) >= t.window {

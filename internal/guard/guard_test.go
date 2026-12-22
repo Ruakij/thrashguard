@@ -371,6 +371,81 @@ func TestLimitedParentInsideAContainerIsSkipped(t *testing.T) {
 	}
 }
 
+// The stall of a cgroup's whole life must not count as stall of the window once it gets a limit of its own.
+func TestALateLimitBelowAPodIsJudgedOnItsHistory(t *testing.T) {
+	e := newEnv(t, true, nil)
+	rel := "kubepods.slice/kubepods-burstable.slice/" + podSlice
+	pod := e.cgroup(rel, "1073741824", false)
+	c := e.cgroup(rel+"/cri-containerd-"+cid1+".scope", "max", true)
+	c.advance(3_600_000_000, 0, 0)
+	for i := 0; i < 60; i++ {
+		var pages, hits uint64
+		if i >= 40 {
+			c.put("memory.max", limit50+"\n")
+			pages, hits = 12_800, 1
+		}
+		pod.advance(0, 0, 0)
+		c.advance(0, pages, hits)
+		e.step()
+		if killed(c) {
+			t.Fatalf("killed at step %d with no stall in the window\n%s", i, e.log)
+		}
+	}
+}
+
+// cgroup.pressure=0 takes memory.pressure away, the refaults of a leaf still rank it below the pod limit, also
+// when it has a limit of its own as under a pod level limit.
+func TestALeafWithoutPressureIsStillRanked(t *testing.T) {
+	for _, limit := range []string{"max", limit50} {
+		t.Run(limit, func(t *testing.T) {
+			e := newEnv(t, true, nil)
+			pod, heavy, light, _ := podTree(e)
+			heavy.put("memory.max", limit+"\n")
+			light.put("memory.max", limit+"\n")
+			for i := 0; i < 40; i++ {
+				if err := os.Remove(filepath.Join(heavy.dir, "memory.pressure")); err != nil {
+					t.Fatal(err)
+				}
+				e.step()
+				thrash(pod)
+				heavy.advance(0, 11_000, 0)
+				light.advance(0, 1_800, 0)
+			}
+			if !killed(heavy) || killed(light) {
+				t.Fatalf("heavy=%v light=%v\n%s", killed(heavy), killed(light), e.log)
+			}
+		})
+	}
+}
+
+// The samples of a leaf without memory.pressure hold no stall, so none of them is a baseline for the stall once
+// the file is there.
+func TestPressureThatAppearsIsNoStall(t *testing.T) {
+	e := newEnv(t, true, nil)
+	rel := "kubepods.slice/kubepods-burstable.slice/" + podSlice
+	pod := e.cgroup(rel, "1073741824", false)
+	c := e.cgroup(rel+"/cri-containerd-"+cid1+".scope", "max", true)
+	c.advance(3_600_000_000, 0, 0)
+	for i := 0; i < 80; i++ {
+		var pages, hits uint64
+		pod.advance(0, 0, 0)
+		if i >= 40 {
+			c.put("memory.max", limit50+"\n")
+			pages, hits = 12_800, 1
+		}
+		c.advance(0, pages, hits)
+		if i < 40 {
+			if err := os.Remove(filepath.Join(c.dir, "memory.pressure")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.step()
+		if killed(c) {
+			t.Fatalf("killed at step %d with no stall in the window\n%s", i, e.log)
+		}
+	}
+}
+
 func TestKubepodsCgroupsAreNeverKilled(t *testing.T) {
 	e := newEnv(t, true, nil)
 	// A pod cgroup that is a leaf and has processes, and a leaf outside the pod that is not.

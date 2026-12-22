@@ -104,8 +104,10 @@ func judged(n *cgroup.Node) bool {
 	return n.Leaf() || kube.PodLevel(n.Rel) || kube.ContainerLevel(n.Rel)
 }
 
-// sample reads the counters of every limited cgroup that is judged, and the refault counter of everything
-// below one, as that ranks its leaves.
+// sample reads the counters of every limited cgroup that is judged and of everything below a pod level one,
+// as that ranks its leaves. A cgroup below may get a limit of its own later and is then judged on the history
+// it already has, so that history needs all counters. One that lacks a counter is not judged but still ranks
+// with its refaults.
 func (g *Guard) sample(root *cgroup.Node, now time.Time) []candidate {
 	var cands []candidate
 	seen := map[uint64]struct{}{}
@@ -116,23 +118,23 @@ func (g *Guard) sample(root *cgroup.Node, now time.Time) []candidate {
 			limit, limited = cgroup.MemoryLimit(n.Dir)
 		}
 		limited = limited && judged(n)
-		switch {
-		case limited:
+		if limited || below {
 			c, err := cgroup.ReadCounters(n.Dir)
-			if err != nil {
+			if err != nil && limited {
 				g.log.Debug("cannot read the counters of a limited cgroup", "cgroup", n.Rel, "err", err)
-				break
 			}
-			g.tracker.Add(n.ID, decision.Sample{At: now, Counters: c})
-			seen[n.ID] = struct{}{}
-			cands = append(cands, candidate{n, limit})
-		case below:
-			pages, err := cgroup.ReadRefaultPages(n.Dir)
-			if err != nil {
-				break
+			partial := err != nil && below
+			if partial {
+				c = cgroup.Counters{}
+				c.RefaultPages, err = cgroup.ReadRefaultPages(n.Dir)
 			}
-			g.tracker.Add(n.ID, decision.Sample{At: now, Counters: cgroup.Counters{RefaultPages: pages}})
-			seen[n.ID] = struct{}{}
+			if err == nil {
+				g.tracker.Add(n.ID, decision.Sample{At: now, Counters: c, Partial: partial})
+				seen[n.ID] = struct{}{}
+				if limited && !partial {
+					cands = append(cands, candidate{n, limit})
+				}
+			}
 		}
 		for _, c := range n.Children {
 			walk(c, below || limited)
