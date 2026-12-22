@@ -106,7 +106,7 @@ func TestResolveAndEvent(t *testing.T) {
 	defer srv.Close()
 	c := &Client{Base: srv.URL, Node: "node-a", Token: "tok", HTTP: srv.Client(), Now: func() time.Time { return time.Unix(1_000_000, 0) }}
 
-	w, err := c.Resolve(context.Background(), scopePath)
+	w, err := c.resolve(context.Background(), scopePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,11 +134,20 @@ func TestResolveAndEvent(t *testing.T) {
 	}
 }
 
-func TestResolveAsksTheAPIEveryTime(t *testing.T) {
+// resolve names the pod behind one path from a fresh list.
+func (c *Client) resolve(ctx context.Context, rel string) (Workload, error) {
+	lookup, err := c.Pods(ctx)
+	if err != nil {
+		return Workload{}, err
+	}
+	return lookup(rel)
+}
+
+func TestEveryListAsksTheAPI(t *testing.T) {
 	a := newAPI(t, podList(web1()))
 	c := a.client()
 	for i := 1; i <= 3; i++ {
-		if _, err := c.Resolve(context.Background(), scopePath); err != nil || a.lists != i {
+		if _, err := c.Pods(context.Background()); err != nil || a.lists != i {
 			t.Fatalf("lists = %d, err = %v", a.lists, err)
 		}
 	}
@@ -146,24 +155,28 @@ func TestResolveAsksTheAPIEveryTime(t *testing.T) {
 
 func TestResolveLevels(t *testing.T) {
 	a := newAPI(t, podList(web1()))
-	c := a.client()
-	pod, err := c.Resolve(context.Background(), "/kubepods.slice/kubepods-pod"+us+".slice")
+	lookup, err := a.client().Pods(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod, err := lookup("/kubepods.slice/kubepods-pod" + us + ".slice")
 	if err != nil || pod.Pod != "web-1" || pod.Container != "" || !pod.Known() {
 		t.Fatalf("pod level: %+v %v", pod, err)
 	}
-	// A path outside Kubernetes needs no request.
-	before := a.lists
-	if none, err := c.Resolve(context.Background(), "/system.slice/x.service"); err != nil || none.Known() || a.lists != before {
-		t.Fatalf("non-pod path: %+v %v, lists %d", none, err, a.lists)
-	}
-	// The kubepods cgroups above the pod have no UID either.
-	if none, err := c.Resolve(context.Background(), "/kubepods.slice"); err != nil || none.Known() || a.lists != before {
-		t.Fatalf("kubepods: %+v %v", none, err)
+	// A path outside Kubernetes and the kubepods cgroups above the pod have no UID.
+	for _, rel := range []string{"/system.slice/x.service", "/kubepods.slice"} {
+		if none, err := lookup(rel); err != nil || none.Known() {
+			t.Fatalf("%s: %+v %v", rel, none, err)
+		}
 	}
 	// A container that the pod status does not list gives the pod without a container.
 	unknown := "/kubepods.slice/kubepods-pod" + us + ".slice/cri-containerd-" + id2 + ".scope"
-	if w, err := c.Resolve(context.Background(), unknown); err != nil || w.Pod != "web-1" || w.Container != "" {
+	if w, err := lookup(unknown); err != nil || w.Pod != "web-1" || w.Container != "" {
 		t.Fatalf("unknown container: %+v %v", w, err)
+	}
+	// One list answers every path.
+	if a.lists != 1 {
+		t.Fatalf("lists = %d", a.lists)
 	}
 }
 
@@ -173,7 +186,7 @@ func TestResolvePicksThePodByUID(t *testing.T) {
 		podJSON("other", "prod", other, `"containerStatuses":[{"name":"app","containerID":"containerd://`+id1+`"}]`),
 		web1(),
 	))
-	w, err := a.client().Resolve(context.Background(), scopePath)
+	w, err := a.client().resolve(context.Background(), scopePath)
 	if err != nil || w.Pod != "web-1" {
 		t.Fatalf("got %+v %v", w, err)
 	}
@@ -184,7 +197,7 @@ func TestResolveFindsAStaticPod(t *testing.T) {
 	const hash = "0123456789abcdef0123456789abcdef"
 	a := newAPI(t, podList(web1(), `{"metadata":{"name":"etcd-node-a","namespace":"kube-system","uid":"`+uid+
 		`x","annotations":{"kubernetes.io/config.mirror":"`+hash+`"}}}`))
-	w, err := a.client().Resolve(context.Background(), "/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod"+hash+".slice")
+	w, err := a.client().resolve(context.Background(), "/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod"+hash+".slice")
 	if err != nil || w.Pod != "etcd-node-a" || w.PodUID != uid+"x" {
 		t.Fatalf("got %+v, %v, want the mirror pod with its own UID", w, err)
 	}
@@ -197,14 +210,14 @@ func TestAMirrorAnnotationDoesNotTakeOverAPod(t *testing.T) {
 	}
 	t.Run("the pod with the UID wins", func(t *testing.T) {
 		a := newAPI(t, podList(claim("other", uid), web1()))
-		if w, err := a.client().Resolve(context.Background(), scopePath); err != nil || w.Pod != "web-1" {
+		if w, err := a.client().resolve(context.Background(), scopePath); err != nil || w.Pod != "web-1" {
 			t.Fatalf("got %+v %v", w, err)
 		}
 	})
 	t.Run("two claims of one hash name no pod", func(t *testing.T) {
 		const hash = "0123456789abcdef0123456789abcdef"
 		a := newAPI(t, podList(claim("a", hash), claim("b", hash)))
-		w, err := a.client().Resolve(context.Background(), "/kubepods/pod"+hash)
+		w, err := a.client().resolve(context.Background(), "/kubepods/pod"+hash)
 		if err == nil || !strings.Contains(err.Error(), "claim to mirror") || w.Known() {
 			t.Fatalf("got %+v %v", w, err)
 		}
@@ -216,7 +229,7 @@ func TestResolveFindsContainersOfEveryKind(t *testing.T) {
 	  "ephemeralContainerStatuses":[{"name":"debug","containerID":"cri-o://` + id2 + `"}]`
 	a := newAPI(t, podList(podJSON("web-1", "prod", uid, statuses)))
 	for id, want := range map[string]string{id1: "init", id2: "debug"} {
-		w, err := a.client().Resolve(context.Background(), "/kubepods/pod"+uid+"/"+id)
+		w, err := a.client().resolve(context.Background(), "/kubepods/pod"+uid+"/"+id)
 		if err != nil || w.Container != want {
 			t.Fatalf("%s: got %+v %v, want container %s", id, w, err, want)
 		}
@@ -266,7 +279,7 @@ func TestResolveErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			a := newAPI(t, tt.body)
 			a.status = tt.status
-			_, err := a.client().Resolve(context.Background(), scopePath)
+			_, err := a.client().resolve(context.Background(), scopePath)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("got %v, want an error with %q", err, tt.wantErr)
 			}
@@ -277,7 +290,7 @@ func TestResolveErrors(t *testing.T) {
 func TestErrorBodiesAreTruncated(t *testing.T) {
 	a := newAPI(t, strings.Repeat("x", 5000))
 	a.status = http.StatusBadGateway
-	_, err := a.client().Resolve(context.Background(), scopePath)
+	_, err := a.client().resolve(context.Background(), scopePath)
 	if err == nil || len(err.Error()) > 400 {
 		t.Fatalf("an error must not carry a whole body: %v", err)
 	}
@@ -314,7 +327,7 @@ func TestRequestsWithoutAToken(t *testing.T) {
 	a := newAPI(t, podList(web1()))
 	c := a.client()
 	c.Token = ""
-	if _, err := c.Resolve(context.Background(), scopePath); err != nil {
+	if _, err := c.resolve(context.Background(), scopePath); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := a.last.Header["Authorization"]; ok {
@@ -332,7 +345,7 @@ func TestTokenFileIsReadForEveryRequest(t *testing.T) {
 		if err := os.WriteFile(c.TokenFile, []byte(tok), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Resolve(context.Background(), scopePath); err != nil {
+		if _, err := c.resolve(context.Background(), scopePath); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := a.last.Header.Get("Authorization"), "Bearer "+strings.TrimSpace(tok); got != want {
@@ -343,7 +356,7 @@ func TestTokenFileIsReadForEveryRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := a.lists
-	if _, err := c.Resolve(context.Background(), scopePath); err == nil || a.lists != before {
+	if _, err := c.resolve(context.Background(), scopePath); err == nil || a.lists != before {
 		t.Fatalf("a missing token file must fail before any request: %v", err)
 	}
 }
@@ -356,7 +369,7 @@ func TestUnreachableServerAndCanceledContext(t *testing.T) {
 	addr := l.Addr().String()
 	l.Close()
 	c := &Client{Base: "http://" + addr, Node: "n", HTTP: &http.Client{Timeout: time.Second}}
-	if _, err := c.Resolve(context.Background(), scopePath); err == nil {
+	if _, err := c.resolve(context.Background(), scopePath); err == nil {
 		t.Fatal("a closed port must fail")
 	}
 	if err := c.Event(context.Background(), Workload{Namespace: "p", Pod: "p"}, "m"); err == nil {
@@ -366,10 +379,10 @@ func TestUnreachableServerAndCanceledContext(t *testing.T) {
 	a := newAPI(t, podList(web1()))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := a.client().Resolve(ctx, scopePath); err == nil {
+	if _, err := a.client().resolve(ctx, scopePath); err == nil {
 		t.Fatal("a canceled context must fail")
 	}
-	if _, err := (&Client{Base: "://bad", Node: "n", HTTP: http.DefaultClient}).Resolve(context.Background(), scopePath); err == nil {
+	if _, err := (&Client{Base: "://bad", Node: "n", HTTP: http.DefaultClient}).resolve(context.Background(), scopePath); err == nil {
 		t.Fatal("a broken base URL must fail")
 	}
 }
@@ -381,7 +394,7 @@ func TestSlowServerRunsIntoTheClientTimeout(t *testing.T) {
 	defer close(release)
 	c := &Client{Base: srv.URL, Node: "n", HTTP: &http.Client{Timeout: 50 * time.Millisecond}}
 	start := time.Now()
-	if _, err := c.Resolve(context.Background(), scopePath); err == nil || time.Since(start) > 5*time.Second {
+	if _, err := c.resolve(context.Background(), scopePath); err == nil || time.Since(start) > 5*time.Second {
 		t.Fatalf("a hanging API server must time out: %v", err)
 	}
 }
@@ -447,7 +460,7 @@ func TestInCluster(t *testing.T) {
 	if c.Node != "node-a" || c.Base != srv.URL {
 		t.Fatalf("got %+v", c)
 	}
-	w, err := c.Resolve(context.Background(), scopePath)
+	w, err := c.resolve(context.Background(), scopePath)
 	if err != nil || w.Pod != "web-1" || gotAuth != "Bearer sa-token" {
 		t.Fatalf("got %+v %v with auth %q: the CA and the token file of the service account must be used", w, err, gotAuth)
 	}
@@ -457,7 +470,7 @@ func TestInCluster(t *testing.T) {
 	other.StartTLS()
 	defer other.Close()
 	c.Base = other.URL
-	if _, err := c.Resolve(context.Background(), scopePath); err == nil {
+	if _, err := c.resolve(context.Background(), scopePath); err == nil {
 		t.Fatal("a certificate that is not in ca.crt was trusted")
 	}
 }
@@ -540,7 +553,7 @@ func TestInClusterFailures(t *testing.T) {
 		if err := os.Remove(filepath.Join(serviceAccountDir, "token")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Resolve(context.Background(), scopePath); err == nil || !os.IsNotExist(unwrapPath(err)) {
+		if _, err := c.resolve(context.Background(), scopePath); err == nil || !os.IsNotExist(unwrapPath(err)) {
 			t.Fatalf("got %v", err)
 		}
 	})

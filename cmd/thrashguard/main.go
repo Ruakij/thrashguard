@@ -77,6 +77,8 @@ func run(ctx context.Context, args []string, e env) error {
 		logLevel = fs.String("log-level", "info", "debug, info, warn or error")
 		showVer  = fs.Bool("version", false, "print the version and exit")
 	)
+	var exclude guard.Exclusions
+	fs.Func("exclude", "never kill what matches this glob: a cgroup path (starts with /, covers what is below it) or a pod as namespace/name; repeatable", exclude.Add)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -135,6 +137,7 @@ func run(ctx context.Context, args []string, e env) error {
 		Reread:   *reread,
 		PageSize: uint64(e.pageSize),
 		Kill:     *kill,
+		Exclude:  exclude,
 	}, log, enrich)
 
 	if *once {
@@ -143,7 +146,7 @@ func run(ctx context.Context, args []string, e env) error {
 
 	e.protectSelf(log)
 	log.Info("started", "version", version, "cgroup_root", *root, "interval", *interval, "window", *window,
-		"stall_pct", *stall, "reread_per_min", *reread, "kill", *kill, "kubernetes", enrich != nil)
+		"stall_pct", *stall, "reread_per_min", *reread, "kill", *kill, "kubernetes", enrich != nil, "exclude", exclude)
 	if !*kill {
 		log.Info("dry run: decisions are only logged, -kill=true enables the kills")
 	}

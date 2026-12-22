@@ -11,6 +11,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -150,6 +153,13 @@ func HasProcs(dir string) bool {
 	var b [1]byte
 	n, _ := f.Read(b[:])
 	return n > 0
+}
+
+// HasPID reports whether cgroup.procs lists the process. The kernel lists the processes by their ID in the PID
+// namespace of the reader, so this finds the own cgroup also from a container.
+func HasPID(dir string, pid int) bool {
+	s, err := read(dir, "cgroup.procs")
+	return err == nil && slices.Contains(strings.Fields(s), strconv.Itoa(pid))
 }
 
 // ErrGone is returned by Kill when the cgroup does not exist any more.

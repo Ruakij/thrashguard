@@ -6,6 +6,15 @@ image:
 # Only log what would be killed.
 dryRun: false
 
+# What is never killed. An entry that starts with / is a glob of a cgroup path and covers everything below a
+# match, any other is a glob of a pod as namespace/name. "*" does not match "/". With a namespace/name entry
+# no pod is killed while its name cannot be looked up. No pod annotation or label excludes anything.
+# exclude:
+#   - kube-system/etcd-*
+#   - kube-system/kube-apiserver-*
+#   - /system.slice/ssh*.service
+exclude: []
+
 # Flags of the guard, see the configuration table in the README.
 interval: 10s
 window: 5m

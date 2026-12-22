@@ -68,6 +68,8 @@ func newEnv(t *testing.T, kill bool, enrich Enricher) *env {
 	cfg := Config{Root: e.root, Interval: step, Window: 300 * time.Second, Stall: 0.10, Reread: 1.0, PageSize: page, Kill: kill}
 	e.g = New(cfg, slog.New(slog.NewTextHandler(e.log, &slog.HandlerOptions{Level: slog.LevelDebug})), enrich)
 	e.g.now = func() time.Time { return e.now }
+	// The fake cgroups list made-up processes, one of which must not be the test itself.
+	e.g.pid = 1
 	// Inodes of deleted directories are reused by the filesystem, so the IDs are assigned by the test.
 	e.g.scan.ID = func(p string, _ os.FileInfo) uint64 {
 		if id, ok := e.ids[p]; ok {
@@ -531,17 +533,25 @@ type fakeEnrich struct {
 	onResolve  func()
 }
 
-func (f *fakeEnrich) Resolve(_ context.Context, rel string) (kube.Workload, error) {
+func (f *fakeEnrich) Pods(context.Context) (kube.Lookup, error) {
 	if f.onResolve != nil {
 		f.onResolve()
 	}
 	if f.resolveErr != nil {
-		return kube.Workload{}, f.resolveErr
+		return nil, f.resolveErr
 	}
-	if kube.ParsePath(rel).ContainerID == cid1 {
-		return kube.Workload{Namespace: "prod", Pod: "web-1", PodUID: podUID, Container: "app"}, nil
-	}
-	return kube.Workload{}, nil
+	return func(rel string) (kube.Workload, error) {
+		container := ""
+		if kube.ParsePath(rel).ContainerID == cid1 {
+			container = "app"
+		}
+		return kube.Workload{Namespace: "prod", Pod: "web-1", PodUID: podUID, Container: container}, nil
+	}, nil
+}
+
+// podContainer is the path of a container cgroup in the pod with the number i.
+func podContainer(i int) string {
+	return fmt.Sprintf("kubepods.slice/kubepods-pod%08x_0000_4000_8000_000000000000.slice/cri-containerd-%s.scope", i, cid1)
 }
 
 func (f *fakeEnrich) Event(_ context.Context, w kube.Workload, msg string) error {
@@ -575,7 +585,7 @@ func TestEnrichmentAddsThePodAndCreatesAnEvent(t *testing.T) {
 func TestEnrichmentFailureNeverBlocksAKill(t *testing.T) {
 	f := &fakeEnrich{resolveErr: errors.New("api server down")}
 	e := newEnv(t, true, f)
-	c := e.cgroup("system.slice/cscli.service", limit50, true)
+	c := e.cgroup(podContainer(1), limit50, true)
 	for i := 0; i < 40; i++ {
 		e.step()
 		thrash(c)
@@ -594,13 +604,119 @@ func TestKillComesBeforeTheLookup(t *testing.T) {
 	wasKilled := false
 	f := &fakeEnrich{onResolve: func() { wasKilled = killed(c) }}
 	e = newEnv(t, true, f)
-	c = e.cgroup("system.slice/cscli.service", limit50, true)
+	c = e.cgroup(podContainer(1), limit50, true)
 	for i := 0; i < 40; i++ {
 		e.step()
 		thrash(c)
 	}
 	if !wasKilled {
 		t.Fatal("the pod was looked up before cgroup.kill was written")
+	}
+}
+
+// Pods share one list per poll, and a kill outside of pods waits for none.
+func TestOneLookupPerPollAfterTheOtherKills(t *testing.T) {
+	var svc *cg
+	lists, killedFirst := 0, false
+	f := &fakeEnrich{resolveErr: errors.New("api server down"), onResolve: func() {
+		lists++
+		killedFirst = killed(svc)
+	}}
+	e := newEnv(t, true, f)
+	e.g.cfg.Exclude = exclusions(t, "kube-system/etcd-*")
+	pods := []*cg{e.cgroup(podContainer(1), limit50, true), e.cgroup(podContainer(2), limit50, true)}
+	svc = e.cgroup("system.slice/db.service", limit50, true)
+	for i := 0; i < 40; i++ {
+		before := lists
+		e.step()
+		if lists-before > 1 {
+			t.Fatalf("%d lists in one poll", lists-before)
+		}
+		if lists > 0 && !killedFirst {
+			t.Fatal("the pods were listed before the service was killed")
+		}
+		thrash(pods[0])
+		thrash(pods[1])
+		thrash(svc)
+	}
+	if lists == 0 || !killed(svc) {
+		t.Fatalf("lists=%d killed=%v", lists, killed(svc))
+	}
+}
+
+func TestAFailedLookupIsTriedAgainOnTheNextPoll(t *testing.T) {
+	f := &fakeEnrich{resolveErr: errors.New("403 Forbidden")}
+	e := newEnv(t, true, f)
+	e.g.cfg.Exclude = exclusions(t, "kube-system/etcd-*")
+	c := e.cgroup(podContainer(1), limit50, true)
+	failed := -1
+	for i := 0; i < 40; i++ {
+		e.step()
+		thrash(c)
+		if killed(c) {
+			if i != failed+1 {
+				t.Fatalf("killed at step %d, the lookup failed at %d", i, failed)
+			}
+			break
+		}
+		if failed < 0 && e.count("may be excluded") == 1 {
+			failed, f.resolveErr = i, nil
+		}
+	}
+	if !killed(c) || !strings.Contains(e.log.String(), `may be excluded" cgroup=/`) {
+		t.Fatalf("killed=%v\n%s", killed(c), e.log)
+	}
+	for _, line := range strings.Split(e.log.String(), "\n") {
+		if strings.Contains(line, "may be excluded") && !strings.Contains(line, `err="403 Forbidden"`) {
+			t.Fatalf("the warning lacks the error: %s", line)
+		}
+	}
+}
+
+// A pod and its container thrash and have one target. The raised limit of the pod decides nothing about the
+// container, which is killed on the same poll.
+func TestARaisedPodLimitDoesNotSpareAThrashingContainer(t *testing.T) {
+	var pod *cg
+	e := newEnv(t, true, &fakeEnrich{onResolve: func() { pod.put("memory.max", "max\n") }})
+	e.g.cfg.Exclude = exclusions(t, "kube-system/etcd-*")
+	pod, heavy, _, _ := podTree(e)
+	heavy.put("memory.max", limit50+"\n")
+	// Enough for one window, not for the second one that a reset would ask for.
+	e.steps(40, pod, heavy)
+	if !killed(heavy) || !strings.Contains(e.log.String(), "the limit is raised or gone") {
+		t.Fatalf("killed=%v\n%s", killed(heavy), e.log)
+	}
+}
+
+func TestALimitRaisedDuringTheLookupSparesTheCgroup(t *testing.T) {
+	for _, limit := range []string{"max", "104857600"} {
+		t.Run(limit, func(t *testing.T) {
+			var c *cg
+			e := newEnv(t, true, &fakeEnrich{onResolve: func() { c.put("memory.max", limit+"\n") }})
+			e.g.cfg.Exclude = exclusions(t, "kube-system/etcd-*")
+			c = e.cgroup(podContainer(1), limit50, true)
+			e.steps(40, c)
+			if killed(c) || !strings.Contains(e.log.String(), "the limit is raised or gone") {
+				t.Fatalf("killed=%v\n%s", killed(c), e.log)
+			}
+		})
+	}
+}
+
+func TestAnUnnamedCgroupIsForgottenWhenItIsGone(t *testing.T) {
+	e := newEnv(t, true, &fakeEnrich{resolveErr: errors.New("api server down")})
+	e.g.cfg.Exclude = exclusions(t, "kube-system/etcd-*")
+	c := e.cgroup(podContainer(1), limit50, true)
+	e.steps(40, c)
+	if len(e.g.unnamed) != 1 {
+		t.Fatalf("%d unnamed cgroups\n%s", len(e.g.unnamed), e.log)
+	}
+	if err := os.RemoveAll(c.dir); err != nil {
+		t.Fatal(err)
+	}
+	e.step()
+	if len(e.g.unnamed) != 0 {
+		t.Fatalf("%d unnamed cgroups are left", len(e.g.unnamed))
 	}
 }
 

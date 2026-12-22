@@ -3,4 +3,8 @@
 #   THRASHGUARD_ARGS=-kill=false
 # Thresholds, with their defaults:
 #   THRASHGUARD_ARGS=-window=5m -stall=10 -reread=1
+# Never kill a unit, for example sshd and etcd (a glob of the cgroup path, repeat -exclude for more):
+#   THRASHGUARD_ARGS=-exclude=/system.slice/ssh.service -exclude=/system.slice/etcd.service
+# A \ of a unit name is written twice and inside single quotes, as systemd drops a single one:
+#   THRASHGUARD_ARGS='-exclude=/system.slice/system-pg.slice/pg@my\\x2ddb.service'
 THRASHGUARD_ARGS=

@@ -96,6 +96,7 @@ func TestFlagAndValidationErrors(t *testing.T) {
 		wantErr string
 	}{
 		{"unknown flag", []string{"-nope"}, "flag provided but not defined"},
+		{"bad exclusion", []string{"-exclude", "a/b", "-exclude=sshd.service"}, `invalid value "sshd.service" for flag -exclude`},
 		{"boolean value after a space", []string{"-kill", "false"}, `unexpected argument "false"`},
 		{"flags behind a stray argument", []string{"-kill", "false", "-window", "10m"}, `unexpected argument "false"`},
 		{"stray argument first", []string{"dryrun", "-kill=false"}, `unexpected argument "dryrun"`},
@@ -277,6 +278,29 @@ func TestRunDryRunDoesNotKill(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "dry run: decisions are only logged") {
 		t.Fatalf("no dry run notice:\n%s", errOut)
+	}
+}
+
+func TestRunKillsNothingExcluded(t *testing.T) {
+	f := newFakeTree(t, "system.slice/sshd.service")
+	e, _, errOut := testEnv()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.drive(t)
+
+	done := make(chan error, 1)
+	args := []string{"-cgroup-root", f.root, "-exclude", "kube-system/etcd-*", "-exclude", "/system.slice/sshd.service"}
+	go func() { done <- run(ctx, append(args, fastFlags...), e) }()
+	waitFor(t, "the exclusion", func() bool { return strings.Contains(errOut.String(), "thrashing, excluded, not killed") })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if f.killed() {
+		t.Fatal("an excluded cgroup was killed")
+	}
+	if want := `exclude="/system.slice/sshd.service kube-system/etcd-*"`; !strings.Contains(errOut.String(), want) {
+		t.Fatalf("the start line lacks %s:\n%s", want, errOut)
 	}
 }
 

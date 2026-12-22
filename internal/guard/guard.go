@@ -10,7 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"os"
 	"sort"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -25,9 +28,10 @@ const (
 	tableRows      = 20
 )
 
-// Enricher names the pod behind a cgroup and reports a kill on it. Its failures never block a kill.
+// Enricher names the pods behind cgroups and reports a kill on them. Its failures block no kill, except of a pod
+// while a pod exclusion exists.
 type Enricher interface {
-	Resolve(ctx context.Context, rel string) (kube.Workload, error)
+	Pods(ctx context.Context) (kube.Lookup, error)
 	Event(ctx context.Context, w kube.Workload, message string) error
 }
 
@@ -43,6 +47,8 @@ type Config struct {
 	PageSize uint64
 	// Kill enables the write to cgroup.kill. Without it decisions are only logged.
 	Kill bool
+	// Exclude is never killed. The guard's own cgroup is excluded without it.
+	Exclude Exclusions
 }
 
 // Guard is the poll loop.
@@ -53,6 +59,10 @@ type Guard struct {
 	enrich  Enricher
 	log     *slog.Logger
 	now     func() time.Time
+	// pid finds the own cgroup.
+	pid int
+	// unnamed are the cgroups that were reported as spared because their pod is unknown.
+	unnamed map[uint64]struct{}
 	// kill is replaceable for tests.
 	kill func(n *cgroup.Node) error
 }
@@ -66,6 +76,11 @@ func New(cfg Config, log *slog.Logger, enrich Enricher) *Guard {
 		enrich:  enrich,
 		log:     log,
 		now:     time.Now,
+		pid:     os.Getpid(),
+		unnamed: map[uint64]struct{}{},
+	}
+	if len(cfg.Exclude.pods) > 0 && enrich == nil {
+		log.Warn("pod exclusions without Kubernetes enrichment, no pod is killed")
 	}
 	g.kill = func(n *cgroup.Node) error { return cgroup.Kill(n.Dir, n.ID, g.scan.ID) }
 	return g
@@ -142,7 +157,18 @@ func (g *Guard) sample(root *cgroup.Node, now time.Time) []candidate {
 	}
 	walk(root, false)
 	g.tracker.Retain(seen)
+	maps.DeleteFunc(g.unnamed, func(id uint64, _ struct{}) bool {
+		_, ok := seen[id]
+		return !ok
+	})
 	return cands
+}
+
+// thrasher is a cgroup that has thrashed for a whole window, and the one to kill for it.
+type thrasher struct {
+	candidate
+	verdict decision.Verdict
+	target  *cgroup.Node
 }
 
 // Step samples once and acts on every cgroup that has thrashed for a whole window.
@@ -152,14 +178,41 @@ func (g *Guard) Step(ctx context.Context) error {
 		return err
 	}
 	cands := g.sample(root, g.now())
-	handled := map[uint64]bool{}
+	var outside, inPods []thrasher
 	for _, c := range cands {
 		v := decision.Evaluate(g.params(), c.limit, g.tracker.Series(c.node.ID))
 		if g.log.Enabled(ctx, slog.LevelDebug) {
 			g.log.Debug("candidate", g.verdictAttrs(c, v)...)
 		}
-		if v.Thrash {
-			g.act(ctx, c, v, handled)
+		if !v.Thrash {
+			continue
+		}
+		switch t := g.target(c); {
+		case t == nil:
+			g.log.Debug("thrashing cgroup has no target to kill", "cgroup", c.node.Rel)
+			g.tracker.Reset(c.node.ID)
+		case kube.ParsePath(t.Rel).PodUID == "":
+			outside = append(outside, thrasher{c, v, t})
+		default:
+			inPods = append(inPods, thrasher{c, v, t})
+		}
+	}
+	// Targets outside pods go first, as they wait for no lookup.
+	lookup := g.lookup(ctx)
+	targets := map[uint64]outcome{}
+	for _, th := range append(outside, inPods...) {
+		o, known := targets[th.target.ID]
+		if !known {
+			o = g.act(ctx, th, lookup)
+			if o != spared {
+				targets[th.target.ID] = o
+			}
+		}
+		// The window starts again after a decision. A killed leaf is a new cgroup when it restarts, a limited
+		// cgroup above the leaves, or a dry run, would otherwise repeat the decision every poll. Without one,
+		// the next poll tries again.
+		if o != undecided {
+			g.tracker.Reset(th.node.ID)
 		}
 	}
 	return nil
@@ -187,7 +240,8 @@ func protected(n *cgroup.Node) bool {
 // target picks the cgroup to kill for a thrashing candidate: the candidate itself when it is a leaf, else
 // the leaf below it that refaulted the most pages over the window. There is none when the leaves that exist
 // account for less than half of the candidate's refaults: the refaults of a removed cgroup, such as a
-// restarted container, stay in the counters above it and point at no leaf that is left.
+// restarted container, stay in the counters above it and point at no leaf that is left. An excluded leaf that
+// refaulted the most is returned even without a process, so that no other one is killed in its place.
 func (g *Guard) target(c candidate) *cgroup.Node {
 	if c.node.Leaf() {
 		if protected(c.node) || !cgroup.HasProcs(c.node.Dir) {
@@ -195,14 +249,17 @@ func (g *Guard) target(c candidate) *cgroup.Node {
 		}
 		return c.node
 	}
-	var best *cgroup.Node
-	var bestDelta, sum uint64
+	var best, top *cgroup.Node
+	var bestDelta, topDelta, sum uint64
 	c.node.Walk(func(n *cgroup.Node) {
 		if protected(n) {
 			return
 		}
 		d := decision.RefaultDelta(g.tracker.Series(n.ID), g.cfg.Window)
 		sum += d
+		if d > topDelta {
+			top, topDelta = n, d
+		}
 		if d > bestDelta && cgroup.HasProcs(n.Dir) {
 			best, bestDelta = n, d
 		}
@@ -210,41 +267,75 @@ func (g *Guard) target(c candidate) *cgroup.Node {
 	if sum < decision.RefaultDelta(g.tracker.Series(c.node.ID), g.cfg.Window)/2 {
 		return nil
 	}
+	if top != best && g.exclusion(top) != "" {
+		return top
+	}
 	return best
 }
 
-func (g *Guard) act(ctx context.Context, c candidate, v decision.Verdict, handled map[uint64]bool) {
-	// The window starts again after a decision. A killed leaf is a new cgroup when it restarts, a limited
-	// cgroup above the leaves, or a dry run, would otherwise repeat the decision every poll.
-	defer g.tracker.Reset(c.node.ID)
-
-	t := g.target(c)
-	if t == nil {
-		g.log.Debug("thrashing cgroup has no target to kill", "cgroup", c.node.Rel)
-		return
+// exclusion says why the cgroup is never killed, and is empty when it may be.
+func (g *Guard) exclusion(n *cgroup.Node) string {
+	if cgroup.HasPID(n.Dir, g.pid) {
+		return "own cgroup"
 	}
-	if handled[t.ID] {
-		return
-	}
-	handled[t.ID] = true
+	pattern, _ := g.cfg.Exclude.cgroup(n.Rel)
+	return pattern
+}
 
-	attrs := g.verdictAttrs(c, v)
-	if t != c.node {
+// outcome is what act has decided.
+type outcome int
+
+const (
+	undecided outcome = iota // the name of a pod is needed and unknown
+	decided                  // about the target, for every thrasher that has it
+	spared                   // about this thrasher only, as its limit is raised or gone
+)
+
+// act kills the target of a thrasher unless something spares it.
+func (g *Guard) act(ctx context.Context, th thrasher, lookup kube.Lookup) outcome {
+	t := th.target
+	attrs := g.verdictAttrs(th.candidate, th.verdict)
+	if t != th.node {
 		attrs = append(attrs, "target", t.Rel)
 	}
 
-	// The kill comes first: naming the pod is a call to the API server that can be slow or fail.
+	if reason := g.exclusion(t); reason != "" {
+		g.log.Info("thrashing, excluded, not killed", append(attrs, "exclude", reason)...)
+		return decided
+	}
+
+	// The kill comes first: naming the pod is a call to the API server that can be slow or fail. A pod
+	// exclusion needs the name before the kill.
+	var w kube.Workload
+	byName := len(g.cfg.Exclude.pods) > 0 && kube.ParsePath(t.Rel).PodUID != ""
+	if byName {
+		var err error
+		if w, err = lookup(t.Rel); err != nil {
+			if _, logged := g.unnamed[t.ID]; !logged {
+				g.unnamed[t.ID] = struct{}{}
+				g.log.Warn("thrashing, not killed: the pod is unknown and may be excluded", append(attrs, "err", err)...)
+			}
+			return undecided
+		}
+		if pattern, ok := g.cfg.Exclude.pod(w.Namespace, w.Pod); ok {
+			g.log.Info("thrashing, excluded, not killed", append(podAttrs(attrs, w), "exclude", pattern)...)
+			return decided
+		}
+	}
+	// The lookup, or the report of an earlier kill, takes time in which the limit can be raised.
+	if limit, ok := cgroup.MemoryLimit(th.node.Dir); !ok || limit > th.limit {
+		g.log.Info("thrashing, the limit is raised or gone, not killed", attrs...)
+		return spared
+	}
 	var killErr error
 	if g.cfg.Kill {
 		killErr = g.kill(t)
 	}
-	w := g.resolve(ctx, t.Rel, c.node.Rel)
-	if w.Known() {
-		attrs = append(attrs, "namespace", w.Namespace, "pod", w.Pod)
-		if w.Container != "" {
-			attrs = append(attrs, "container", w.Container)
-		}
+	if !byName {
+		// The kill is done, so a failed lookup only leaves the pod out of the log, lookup has logged why.
+		w, _ = lookup(t.Rel)
 	}
+	attrs = podAttrs(attrs, w)
 
 	switch {
 	case !g.cfg.Kill:
@@ -257,28 +348,47 @@ func (g *Guard) act(ctx context.Context, c candidate, v decision.Verdict, handle
 		g.log.Error("thrashing, kill failed", append(attrs, "err", killErr)...)
 	default:
 		g.log.Info("thrashing, killed", attrs...)
-		g.report(ctx, w, c, v, t)
+		g.report(ctx, w, th.candidate, th.verdict, t)
 	}
+	return decided
 }
 
-// resolve names the pod of the target, or of the limited cgroup when that is only a pod level one.
-func (g *Guard) resolve(ctx context.Context, rels ...string) kube.Workload {
-	if g.enrich == nil {
-		return kube.Workload{}
+// podAttrs appends what is known about the pod to the log attributes.
+func podAttrs(attrs []any, w kube.Workload) []any {
+	if w.Known() {
+		attrs = append(attrs, "namespace", w.Namespace, "pod", w.Pod)
+		if w.Container != "" {
+			attrs = append(attrs, "container", w.Container)
+		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
-	defer cancel()
-	for _, rel := range rels {
-		w, err := g.enrich.Resolve(ctx, rel)
+	return attrs
+}
+
+// lookup returns how one poll names pods. The pods of the node are listed once, for the first pod cgroup that
+// asks, so that a slow API server holds up a poll for no longer than resolveTimeout.
+func (g *Guard) lookup(ctx context.Context) kube.Lookup {
+	list := sync.OnceValues(func() (kube.Lookup, error) {
+		ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+		defer cancel()
+		return g.enrich.Pods(ctx)
+	})
+	return func(rel string) (kube.Workload, error) {
+		if kube.ParsePath(rel).PodUID == "" {
+			return kube.Workload{}, nil
+		}
+		if g.enrich == nil {
+			return kube.Workload{}, errors.New("kubernetes enrichment is off")
+		}
+		var w kube.Workload
+		pods, err := list()
+		if err == nil {
+			w, err = pods(rel)
+		}
 		if err != nil {
 			g.log.Debug("cannot resolve the pod", "cgroup", rel, "err", err)
-			return kube.Workload{}
 		}
-		if w.Known() {
-			return w
-		}
+		return w, err
 	}
-	return kube.Workload{}
 }
 
 func (g *Guard) report(ctx context.Context, w kube.Workload, c candidate, v decision.Verdict, t *cgroup.Node) {

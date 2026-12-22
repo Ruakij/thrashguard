@@ -393,3 +393,36 @@ func TestCheckV2RefusesOtherFilesystems(t *testing.T) {
 		t.Fatal("a missing path is no cgroup2 mount")
 	}
 }
+
+func TestHasPID(t *testing.T) {
+	d := t.TempDir()
+	if HasPID(d, 7) {
+		t.Fatal("found in a cgroup without cgroup.procs")
+	}
+	write(t, d, "cgroup.procs", "0\n17\n7\n")
+	if !HasPID(d, 7) || HasPID(d, 1) {
+		t.Fatalf("HasPID(7) = %v, HasPID(1) = %v", HasPID(d, 7), HasPID(d, 1))
+	}
+}
+
+// The real hierarchy lists the own process in exactly one cgroup.
+func TestHasPIDFindsTheOwnCgroup(t *testing.T) {
+	const root = "/sys/fs/cgroup"
+	if err := CheckV2(root); err != nil {
+		t.Skip(err)
+	}
+	tree, err := (&Scanner{Root: root}).Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var own []string
+	tree.Walk(func(n *Node) {
+		if HasPID(n.Dir, os.Getpid()) {
+			own = append(own, n.Rel)
+		}
+	})
+	if len(own) != 1 {
+		t.Fatalf("the own process is listed in %q, want one cgroup", own)
+	}
+	t.Log("own cgroup:", own[0])
+}

@@ -146,10 +146,8 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]by
 // which names its cgroup, while the mirror pod in the API has a UID of its own.
 const mirrorAnnotation = "kubernetes.io/config.mirror"
 
-// pod lists the pods of the node and returns the one with the UID of its cgroup. A pod that has the UID itself
-// comes before one that only claims it in its annotation, which whoever creates a pod can set. Several claims
-// name no pod.
-func (c *Client) pod(ctx context.Context, uid string) (*podInfo, error) {
+// list returns the pods of the node.
+func (c *Client) list(ctx context.Context) ([]*podInfo, error) {
 	// resourceVersion=0 lets the API server answer from its watch cache.
 	q := url.Values{"fieldSelector": {"spec.nodeName=" + c.Node}, "resourceVersion": {"0"}}
 	data, err := c.do(ctx, http.MethodGet, "/api/v1/pods?"+q.Encode(), nil)
@@ -162,8 +160,14 @@ func (c *Client) pod(ctx context.Context, uid string) (*podInfo, error) {
 	if err := json.Unmarshal(data, &list); err != nil {
 		return nil, err
 	}
+	return list.Items, nil
+}
+
+// find returns the pod with the UID of a cgroup. A pod that has the UID itself comes before one that only claims
+// it in its annotation, which whoever creates a pod can set. Several claims name no pod.
+func (c *Client) find(pods []*podInfo, uid string) (*podInfo, error) {
 	var mirrors []*podInfo
-	for _, p := range list.Items {
+	for _, p := range pods {
 		if p.Metadata.UID == uid {
 			return p, nil
 		}
@@ -180,23 +184,32 @@ func (c *Client) pod(ctx context.Context, uid string) (*podInfo, error) {
 	return nil, fmt.Errorf("%d pods on node %s claim to mirror the static pod %s", len(mirrors), c.Node, uid)
 }
 
-// Resolve maps a cgroup path to its pod and container. A path outside the Kubernetes hierarchy gives an
-// unknown workload and no error. The container is empty when the path is at pod level or the container
-// is not in the status of the pod.
-func (c *Client) Resolve(ctx context.Context, rel string) (Workload, error) {
-	info := ParsePath(rel)
-	if info.PodUID == "" {
-		return Workload{}, nil
-	}
-	p, err := c.pod(ctx, info.PodUID)
+// Lookup maps a cgroup path to its pod and container. A path outside the Kubernetes hierarchy gives an unknown
+// workload and no error. The container is empty when the path is at pod level or the container is not in the
+// status of the pod.
+type Lookup func(rel string) (Workload, error)
+
+// Pods lists the pods of the node once and returns the Lookup in that list.
+func (c *Client) Pods(ctx context.Context) (Lookup, error) {
+	pods, err := c.list(ctx)
 	if err != nil {
-		return Workload{}, err
+		return nil, err
 	}
-	w := Workload{Namespace: p.Metadata.Namespace, Pod: p.Metadata.Name, PodUID: p.Metadata.UID}
-	if info.ContainerID != "" {
-		w.Container = containerName(p, info.ContainerID)
-	}
-	return w, nil
+	return func(rel string) (Workload, error) {
+		info := ParsePath(rel)
+		if info.PodUID == "" {
+			return Workload{}, nil
+		}
+		p, err := c.find(pods, info.PodUID)
+		if err != nil {
+			return Workload{}, err
+		}
+		w := Workload{Namespace: p.Metadata.Namespace, Pod: p.Metadata.Name, PodUID: p.Metadata.UID}
+		if info.ContainerID != "" {
+			w.Container = containerName(p, info.ContainerID)
+		}
+		return w, nil
+	}, nil
 }
 
 // containerName finds the container with the ID, in the current or the last terminated state, since the

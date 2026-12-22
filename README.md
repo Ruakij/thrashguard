@@ -18,6 +18,7 @@ for minutes on end.
 - [Requirements](#requirements)
 - [Install](#install): [systemd](#systemd), [Helm](#helm)
 - [Configuration](#configuration)
+- [Exclusions](#exclusions)
 - [How it works](#how-it-works)
 - [Tuning](#tuning)
 - [Limitations](#limitations)
@@ -62,6 +63,8 @@ over a whole window, so a busy but healthy cgroup is left alone.
   or of a container with child cgroups, kills the leaf below it that rereads the
   most.
 - Kills by default. `-kill=false` is a dry run that only logs the decisions.
+- `-exclude` names cgroups and pods that are never killed. thrashguard never
+  kills itself.
 - On Kubernetes: names namespace, pod and container in the log and creates a
   `ThrashKilled` event on the pod.
 - `-once` prints the cgroups with the highest stall and reread, for tuning.
@@ -135,6 +138,7 @@ which is the only view of the host's cgroup tree the pod has. It has no
 | `-stall` | `10` | least share of the window in percent in which all tasks of the cgroup were stalled on memory (`memory.pressure`, `full`, `total`) |
 | `-reread` | `1.0` | least refaulted memory per minute, in multiples of the limit |
 | `-kill` | on | write to `cgroup.kill`, `-kill=false` only logs the decisions (dry run) |
+| `-exclude` | none | glob of a cgroup path, or of a pod as `namespace/name`, that is never killed, repeatable, see [Exclusions](#exclusions) |
 | `-once` | off | sample twice, print the table of the highest stall and reread, and exit |
 | `-once-wait` | `20s` | time between the two samples of `-once` |
 | `-kubernetes` | auto | fail unless Kubernetes enrichment works. Without the flag it is on when `KUBERNETES_SERVICE_HOST` and `NODE_NAME` are set |
@@ -142,7 +146,63 @@ which is the only view of the host's cgroup tree the pod has. It has no
 | `-version` | | print the version |
 
 The pod lookup uses the service account token and CA of the pod, a plain HTTP
-client and a list of the pods of `NODE_NAME`, fetched for each decision.
+client and a list of the pods of `NODE_NAME`, fetched at most once per poll with
+a limit of 3 seconds.
+
+## Exclusions
+
+`-exclude` keeps a cgroup from being killed and may be given more than once. The
+list is empty by default. Only the admin sets it: no pod annotation or label has
+an effect, so a workload cannot exclude itself.
+
+- A pattern that starts with `/` is a glob of a cgroup path below the cgroup
+  root. It covers everything below a match. A `\` in it is a literal character,
+  as in the `\x2d` of systemd unit names.
+- Any other pattern is a glob of a pod as `namespace/name`.
+- `*`, `?` and `[...]` do not match `/`. An invalid pattern stops the start.
+
+etcd, the API server and sshd are typical entries. For the systemd service, in
+`/etc/default/thrashguard`:
+
+```sh
+THRASHGUARD_ARGS=-exclude=/system.slice/ssh.service -exclude=/system.slice/sshd.service -exclude=/system.slice/etcd.service
+```
+
+systemd drops a single backslash of this file. A path with one, such as that of
+the unit `pg@my\x2ddb.service`, is written with two and inside single quotes:
+
+```sh
+THRASHGUARD_ARGS='-exclude=/system.slice/system-pg.slice/pg@my\\x2ddb.service'
+```
+
+On the command line in single quotes and in the values of the chart the
+backslash stays single.
+
+In the values of the chart:
+
+```yaml
+exclude:
+  - kube-system/etcd-*
+  - kube-system/kube-apiserver-*
+  - /system.slice/ssh*.service
+```
+
+An excluded cgroup that thrashes is logged as `thrashing, excluded, not killed`,
+once per window. Below the limit of a pod or container, no other leaf is killed
+in place of an excluded one that rereads the most. The cgroup of thrashguard
+itself is always excluded.
+
+With a `namespace/name` pattern the pod is looked up before the kill. While its
+name is unknown, because the API server cannot be reached or Kubernetes
+enrichment is off, no pod is killed, as it may be an excluded one. That includes
+a thrashing API server. The log line
+`thrashing, not killed: the pod is unknown and may be excluded` appears once per
+cgroup with the error of the lookup, and every poll tries again. Cgroups outside
+pods are not affected and are killed first.
+
+The limit is read again before a kill. A limit that is raised or removed in the
+meantime leads to no kill for its cgroup. A container below it that thrashes at
+its own limit is still killed.
 
 ## How it works
 
@@ -173,7 +233,8 @@ client and a list of the pods of `NODE_NAME`, fetched for each decision.
    half of the candidate's refaults, as then the thrasher is likely a cgroup
    that is gone, such as a restarted container. The root, cgroups with children and the Kubernetes `kubepods`
    and pod cgroups are never killed.
-6. With `-kill=false` the daemon logs `thrashing, would kill (dry run)`. Otherwise it
+6. An excluded target is only logged, see [Exclusions](#exclusions). With
+   `-kill=false` the daemon logs `thrashing, would kill (dry run)`. Otherwise it
    writes `1` to `cgroup.kill` of the target and logs `thrashing, killed` with
    cgroup, limit, stall, reread rate and window. The directory is opened first
    and its inode must still be the judged one, and `cgroup.kill` is opened
@@ -187,7 +248,7 @@ client and a list of the pods of `NODE_NAME`, fetched for each decision.
    UID itself comes first, and two annotations with one hash name no pod. The log
    line gets namespace, pod and container, and a kill creates a `Warning` event
    with reason `ThrashKilled` on the pod. The lookup runs after the kill, and its
-   failures never matter.
+   failures never matter, except with a [pod exclusion](#exclusions).
 8. After a decision the cgroup earns a new window, so a limit on a parent does
    not kill one leaf per poll.
 

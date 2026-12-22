@@ -338,12 +338,6 @@ func TestRunLogsAFailedPollAndContinues(t *testing.T) {
 type recordingEnrich struct {
 	fakeEnrich
 	eventErr error
-	resolves []string
-}
-
-func (r *recordingEnrich) Resolve(ctx context.Context, rel string) (kube.Workload, error) {
-	r.resolves = append(r.resolves, rel)
-	return r.fakeEnrich.Resolve(ctx, rel)
 }
 
 func (r *recordingEnrich) Event(ctx context.Context, w kube.Workload, msg string) error {
