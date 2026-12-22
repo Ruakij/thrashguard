@@ -179,6 +179,38 @@ func TestResolvePicksThePodByUID(t *testing.T) {
 	}
 }
 
+// The cgroup of a static pod carries the config hash, the mirror pod in the API another UID.
+func TestResolveFindsAStaticPod(t *testing.T) {
+	const hash = "0123456789abcdef0123456789abcdef"
+	a := newAPI(t, podList(web1(), `{"metadata":{"name":"etcd-node-a","namespace":"kube-system","uid":"`+uid+
+		`x","annotations":{"kubernetes.io/config.mirror":"`+hash+`"}}}`))
+	w, err := a.client().Resolve(context.Background(), "/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod"+hash+".slice")
+	if err != nil || w.Pod != "etcd-node-a" || w.PodUID != uid+"x" {
+		t.Fatalf("got %+v, %v, want the mirror pod with its own UID", w, err)
+	}
+}
+
+func TestAMirrorAnnotationDoesNotTakeOverAPod(t *testing.T) {
+	claim := func(name, hash string) string {
+		return `{"metadata":{"name":"` + name + `","namespace":"x","uid":"` + name +
+			`","annotations":{"kubernetes.io/config.mirror":"` + hash + `"}}}`
+	}
+	t.Run("the pod with the UID wins", func(t *testing.T) {
+		a := newAPI(t, podList(claim("other", uid), web1()))
+		if w, err := a.client().Resolve(context.Background(), scopePath); err != nil || w.Pod != "web-1" {
+			t.Fatalf("got %+v %v", w, err)
+		}
+	})
+	t.Run("two claims of one hash name no pod", func(t *testing.T) {
+		const hash = "0123456789abcdef0123456789abcdef"
+		a := newAPI(t, podList(claim("a", hash), claim("b", hash)))
+		w, err := a.client().Resolve(context.Background(), "/kubepods/pod"+hash)
+		if err == nil || !strings.Contains(err.Error(), "claim to mirror") || w.Known() {
+			t.Fatalf("got %+v %v", w, err)
+		}
+	})
+}
+
 func TestResolveFindsContainersOfEveryKind(t *testing.T) {
 	statuses := `"initContainerStatuses":[{"name":"init","containerID":"containerd://` + id1 + `"}],
 	  "ephemeralContainerStatuses":[{"name":"debug","containerID":"cri-o://` + id2 + `"}]`

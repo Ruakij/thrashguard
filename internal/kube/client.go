@@ -49,9 +49,10 @@ type Client struct {
 
 type podInfo struct {
 	Metadata struct {
-		Name      string `json:"name"`
-		Namespace string `json:"namespace"`
-		UID       string `json:"uid"`
+		Name        string            `json:"name"`
+		Namespace   string            `json:"namespace"`
+		UID         string            `json:"uid"`
+		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
 	Status struct {
 		InitContainerStatuses      []containerStatus `json:"initContainerStatuses"`
@@ -141,7 +142,13 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]by
 	return data, nil
 }
 
-// pod lists the pods of the node and returns the one with the UID.
+// mirrorAnnotation is set on the mirror pod of a static pod. It holds the UID the kubelet runs the pod under,
+// which names its cgroup, while the mirror pod in the API has a UID of its own.
+const mirrorAnnotation = "kubernetes.io/config.mirror"
+
+// pod lists the pods of the node and returns the one with the UID of its cgroup. A pod that has the UID itself
+// comes before one that only claims it in its annotation, which whoever creates a pod can set. Several claims
+// name no pod.
 func (c *Client) pod(ctx context.Context, uid string) (*podInfo, error) {
 	// resourceVersion=0 lets the API server answer from its watch cache.
 	q := url.Values{"fieldSelector": {"spec.nodeName=" + c.Node}, "resourceVersion": {"0"}}
@@ -155,12 +162,22 @@ func (c *Client) pod(ctx context.Context, uid string) (*podInfo, error) {
 	if err := json.Unmarshal(data, &list); err != nil {
 		return nil, err
 	}
+	var mirrors []*podInfo
 	for _, p := range list.Items {
 		if p.Metadata.UID == uid {
 			return p, nil
 		}
+		if p.Metadata.Annotations[mirrorAnnotation] == uid {
+			mirrors = append(mirrors, p)
+		}
 	}
-	return nil, fmt.Errorf("pod %s is not on node %s", uid, c.Node)
+	switch len(mirrors) {
+	case 0:
+		return nil, fmt.Errorf("pod %s is not on node %s", uid, c.Node)
+	case 1:
+		return mirrors[0], nil
+	}
+	return nil, fmt.Errorf("%d pods on node %s claim to mirror the static pod %s", len(mirrors), c.Node, uid)
 }
 
 // Resolve maps a cgroup path to its pod and container. A path outside the Kubernetes hierarchy gives an

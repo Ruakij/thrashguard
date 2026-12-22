@@ -178,9 +178,12 @@ client and a list of the pods of `NODE_NAME`, fetched for each decision.
 7. On Kubernetes the cgroup path is mapped to pod UID and container ID, for the
    systemd driver (`kubepods-<qos>-pod<uid>.slice/<runtime>-<id>.scope` with
    `cri-containerd`, `crio` or `docker`) and the cgroupfs driver
-   (`/kubepods/<qos>/pod<uid>/<id>`). The log line gets namespace, pod and
-   container, and a kill creates a `Warning` event with reason `ThrashKilled` on
-   the pod. The lookup runs after the kill, and its failures never matter.
+   (`/kubepods/<qos>/pod<uid>/<id>`). A static pod is found by the
+   `kubernetes.io/config.mirror` annotation of its mirror pod. A pod with the
+   UID itself comes first, and two annotations with one hash name no pod. The log
+   line gets namespace, pod and container, and a kill creates a `Warning` event
+   with reason `ThrashKilled` on the pod. The lookup runs after the kill, and its
+   failures never matter.
 8. After a decision the cgroup earns a new window, so a limit on a parent does
    not kill one leaf per poll.
 
