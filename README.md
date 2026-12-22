@@ -203,9 +203,19 @@ conditions hold. On a node with a healthy workload the rows should be far
 below the thresholds. In a container, `-cgroup-root` points at the mounted host
 tree.
 
+A fast disk, such as a local NVMe drive, serves the rereads with little stall. A
+process that reads a 150 MiB file in a loop under a 40 MiB limit can reread 188
+times its limit per minute at 1.1 percent stall, which the default `-stall 10`
+never reaches. A row with a very high `REREAD/MIN` next to a low `STALL%` is
+such a case, and a lower `-stall` catches it. `-reread` then does more of the
+work of telling it from a healthy cgroup, so the other rows are worth a check
+before the threshold goes down.
+
 ## Limitations
 
 - A cgroup with neither `memory.max` nor `memory.high` is never touched.
+- The default `-stall` misses a thrash on a fast disk that stalls little, see
+  [Tuning](#tuning).
 - A limited cgroup with children is judged only as a Kubernetes pod or
   container. A limit on another parent, such as a systemd slice, a service with
   several cgroups below it or a Docker container with child cgroups outside
