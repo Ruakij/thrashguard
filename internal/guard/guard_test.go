@@ -311,6 +311,35 @@ func TestPodLevelWindowStartsAgainAfterAKill(t *testing.T) {
 	}
 }
 
+// The thrashing container is restarted shortly before the window of the pod is covered. Its refaults stay in
+// the counters of the pod while its own history is gone, and the sidecar has refaulted one page.
+func TestPodLevelSidecarIsNotKilledForARestartedContainer(t *testing.T) {
+	e := newEnv(t, true, nil)
+	pod, heavy, sidecar, rel := podTree(e)
+	e.step()
+	for i := 1; i <= 40; i++ {
+		if i < 28 {
+			thrash(pod)
+			heavy.advance(2_500_000, 12_800, 0)
+		} else {
+			pod.advance(0, 0, 0)
+		}
+		if i == 5 {
+			sidecar.advance(0, 1, 0)
+		}
+		if i == 28 {
+			if err := os.RemoveAll(heavy.dir); err != nil {
+				t.Fatal(err)
+			}
+			heavy = e.cgroup(rel+"/cri-containerd-"+cid1[1:]+"0.scope", "max", true)
+		}
+		e.step()
+		if killed(sidecar) {
+			t.Fatalf("the sidecar was killed at %ds\n%s", i*10, e.log)
+		}
+	}
+}
+
 func TestKubepodsCgroupsAreNeverKilled(t *testing.T) {
 	e := newEnv(t, true, nil)
 	// A pod cgroup that is a leaf and has processes, and a leaf outside the pod that is not.

@@ -164,7 +164,9 @@ client and a list of the pods of `NODE_NAME`, fetched for each decision.
    its averages are still high. The `avg10` of the pressure is not used.
 5. The target is the candidate itself when it is a leaf. Otherwise it is the
    leaf below it with the most refaulted pages over the window that has
-   processes. The root, cgroups with children and the Kubernetes `kubepods`
+   processes. Nothing is killed when the existing leaves account for less than
+   half of the candidate's refaults, as then the thrasher is likely a cgroup
+   that is gone, such as a restarted container. The root, cgroups with children and the Kubernetes `kubepods`
    and pod cgroups are never killed.
 6. With `-kill=false` the daemon logs `thrashing, would kill (dry run)`. Otherwise it
    writes `1` to `cgroup.kill` of the target and logs `thrashing, killed` with

@@ -183,7 +183,9 @@ func protected(n *cgroup.Node) bool {
 }
 
 // target picks the cgroup to kill for a thrashing candidate: the candidate itself when it is a leaf, else
-// the leaf below it that refaulted the most pages over the window.
+// the leaf below it that refaulted the most pages over the window. There is none when the leaves that exist
+// account for less than half of the candidate's refaults: the refaults of a removed cgroup, such as a
+// restarted container, stay in the counters above it and point at no leaf that is left.
 func (g *Guard) target(c candidate) *cgroup.Node {
 	if c.node.Leaf() {
 		if protected(c.node) || !cgroup.HasProcs(c.node.Dir) {
@@ -192,15 +194,20 @@ func (g *Guard) target(c candidate) *cgroup.Node {
 		return c.node
 	}
 	var best *cgroup.Node
-	var bestDelta uint64
+	var bestDelta, sum uint64
 	c.node.Walk(func(n *cgroup.Node) {
-		if protected(n) || !cgroup.HasProcs(n.Dir) {
+		if protected(n) {
 			return
 		}
-		if d := decision.RefaultDelta(g.tracker.Series(n.ID), g.cfg.Window); d > bestDelta {
+		d := decision.RefaultDelta(g.tracker.Series(n.ID), g.cfg.Window)
+		sum += d
+		if d > bestDelta && cgroup.HasProcs(n.Dir) {
 			best, bestDelta = n, d
 		}
 	})
+	if sum < decision.RefaultDelta(g.tracker.Series(c.node.ID), g.cfg.Window)/2 {
+		return nil
+	}
 	return best
 }
 
@@ -211,7 +218,7 @@ func (g *Guard) act(ctx context.Context, c candidate, v decision.Verdict, handle
 
 	t := g.target(c)
 	if t == nil {
-		g.log.Debug("thrashing cgroup has no process to kill", "cgroup", c.node.Rel)
+		g.log.Debug("thrashing cgroup has no target to kill", "cgroup", c.node.Rel)
 		return
 	}
 	if handled[t.ID] {
