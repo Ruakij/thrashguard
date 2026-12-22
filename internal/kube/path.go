@@ -4,6 +4,7 @@
 package kube
 
 import (
+	"path"
 	"regexp"
 	"strings"
 )
@@ -65,4 +66,9 @@ func Protected(rel string) bool {
 func PodLevel(rel string) bool {
 	info := ParsePath(rel)
 	return info.PodUID != "" && info.ContainerID == ""
+}
+
+// ContainerLevel reports whether a cgroup is the cgroup of a container itself, not one nested below it.
+func ContainerLevel(rel string) bool {
+	return ParsePath(rel).ContainerID != "" && ParsePath(path.Dir(rel)).ContainerID == ""
 }

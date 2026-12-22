@@ -75,6 +75,23 @@ func TestParsePath(t *testing.T) {
 	}
 }
 
+func TestContainerLevel(t *testing.T) {
+	scope := "/kubepods.slice/kubepods-pod" + us + ".slice/crio-" + id1 + ".scope"
+	for rel, want := range map[string]bool{
+		scope:                             true,
+		"/kubepods/pod" + uid + "/" + id1: true,
+		scope + "/container":              false,
+		scope + "/system.slice":           false,
+		"/kubepods.slice/kubepods-pod" + us + ".slice": false,
+		"/system.slice/docker-" + id1 + ".scope":       false,
+		"/":                                            false,
+	} {
+		if got := ContainerLevel(rel); got != want {
+			t.Errorf("ContainerLevel(%q) = %v", rel, got)
+		}
+	}
+}
+
 func TestProtectedAndPodLevel(t *testing.T) {
 	scope := "/kubepods.slice/kubepods-pod" + us + ".slice/cri-containerd-" + id1 + ".scope"
 	tests := []struct {

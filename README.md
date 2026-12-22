@@ -58,8 +58,9 @@ over a whole window, so a busy but healthy cgroup is left alone.
   only judged once its samples span 95 percent of the window.
 - Three conditions that all must hold: memory stall, rereads in relation to the
   limit, and hits of the cgroup's own limit.
-- Kills with `cgroup.kill`, leaf cgroups only. A limit on the cgroup of a pod
-  kills the leaf below it that rereads the most.
+- Kills with `cgroup.kill`, leaf cgroups only. A limit on the cgroup of a pod,
+  or of a container with child cgroups, kills the leaf below it that rereads the
+  most.
 - Kills by default. `-kill=false` is a dry run that only logs the decisions.
 - On Kubernetes: names namespace, pod and container in the log and creates a
   `ThrashKilled` event on the pod.
@@ -146,8 +147,8 @@ client and a list of the pods of `NODE_NAME`, fetched for each decision.
 2. Every interval it walks the cgroup tree. A cgroup whose own `memory.max` or
    `memory.high` is not `max` is a candidate, and the smaller of the two is its
    limit. A limited cgroup with children is a candidate only when it is the
-   cgroup of a pod. `kubepods.slice`, its qos slices, `system.slice` and other
-   parents are skipped.
+   cgroup of a pod or of a Kubernetes container. `kubepods.slice`, its qos
+   slices, `system.slice` and other parents are skipped.
 3. Per candidate it keeps samples, keyed by the inode of the cgroup directory
    as systemd reuses paths: the `total=` of the `full` line of `memory.pressure`,
    `workingset_refault_file` and `_anon` of `memory.stat` (a missing key counts
@@ -198,9 +199,12 @@ tree.
 ## Limitations
 
 - A cgroup with neither `memory.max` nor `memory.high` is never touched.
-- A limited cgroup with children is judged only at pod level. A limit on
-  another parent, such as a systemd slice or a service with several cgroups
-  below it, while the children are unlimited, is not covered.
+- A limited cgroup with children is judged only as a Kubernetes pod or
+  container. A limit on another parent, such as a systemd slice, a service with
+  several cgroups below it or a Docker container with child cgroups outside
+  Kubernetes, while the children are unlimited, is not covered.
+- Only a leaf is killed. A container whose processes stay in its own cgroup
+  beside child cgroups without a memory controller is not covered.
 - A node-wide thrash under a global memory shortage is not covered. That is a
   job for earlyoom, nohang or systemd-oomd.
 - A kill ends the processes with `SIGKILL`. Kubernetes shows exit code 137,

@@ -340,6 +340,37 @@ func TestPodLevelSidecarIsNotKilledForARestartedContainer(t *testing.T) {
 	}
 }
 
+// CRI-O puts the limit on the scope of the container and the processes into a cgroup nested in it.
+func TestLimitedContainerWithChildCgroupsIsJudged(t *testing.T) {
+	e := newEnv(t, true, nil)
+	rel := "kubepods.slice/kubepods-burstable.slice/" + podSlice + "/crio-" + cid1 + ".scope"
+	scope := e.cgroup(rel, limit50, false)
+	nested := e.cgroup(rel+"/container", "max", true)
+	for i := 0; i < 40; i++ {
+		e.step()
+		thrash(scope)
+		nested.advance(2_500_000, 12_800, 0)
+	}
+	if !killed(nested) || killed(scope) {
+		t.Fatalf("nested=%v scope=%v, want the nested leaf killed\n%s", killed(nested), killed(scope), e.log)
+	}
+}
+
+func TestLimitedParentInsideAContainerIsSkipped(t *testing.T) {
+	e := newEnv(t, true, nil)
+	rel := "kubepods.slice/kubepods-burstable.slice/" + podSlice + "/cri-containerd-" + cid1 + ".scope"
+	slice := e.cgroup(rel+"/system.slice", limit50, false)
+	svc := e.cgroup(rel+"/system.slice/db.service", "max", true)
+	for i := 0; i < 40; i++ {
+		e.step()
+		thrash(slice)
+		thrash(svc)
+	}
+	if killed(svc) {
+		t.Fatalf("a limited parent inside a container was judged\n%s", e.log)
+	}
+}
+
 func TestKubepodsCgroupsAreNeverKilled(t *testing.T) {
 	e := newEnv(t, true, nil)
 	// A pod cgroup that is a leaf and has processes, and a leaf outside the pod that is not.

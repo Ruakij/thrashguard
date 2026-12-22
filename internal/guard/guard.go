@@ -96,16 +96,16 @@ type candidate struct {
 	limit uint64
 }
 
-// judged reports whether a limited cgroup is judged: a leaf, or the cgroup of a pod, which is the one
-// level above containers where Kubernetes puts a limit that applies to all of them. Any other limited
-// parent, such as kubepods.slice with the allocatable of the node or system.slice, says nothing about a
-// single thrasher below it.
+// judged reports whether a limited cgroup is judged: a leaf, or the cgroup of a pod or of a container, where
+// Kubernetes puts a limit that applies to everything below. A container has child cgroups with CRI-O or
+// with systemd inside it. Any other limited parent, such as kubepods.slice with the allocatable of the node
+// or system.slice, says nothing about a single thrasher below it.
 func judged(n *cgroup.Node) bool {
-	return n.Leaf() || kube.PodLevel(n.Rel)
+	return n.Leaf() || kube.PodLevel(n.Rel) || kube.ContainerLevel(n.Rel)
 }
 
 // sample reads the counters of every limited cgroup that is judged, and the refault counter of everything
-// below a pod level one, as that ranks its leaves.
+// below one, as that ranks its leaves.
 func (g *Guard) sample(root *cgroup.Node, now time.Time) []candidate {
 	var cands []candidate
 	seen := map[uint64]struct{}{}
