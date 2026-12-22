@@ -47,8 +47,10 @@ nfpms:
         dst: /etc/default/thrashguard
         type: config|noreplace
     scripts:
+      preinstall: packaging/preinstall.sh
       postinstall: packaging/postinstall.sh
       preremove: packaging/preremove.sh
+      postremove: packaging/postremove.sh
 
 checksum:
   name_template: checksums.txt

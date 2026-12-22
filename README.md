@@ -86,7 +86,11 @@ The script downloads the archive for the machine from the latest release,
 checks it against `checksums.txt`, and installs `/usr/local/bin/thrashguard`,
 the unit and `/etc/default/thrashguard`. `--binary PATH` installs a local
 binary from a checkout, `--version X.Y.Z` pins a release and `--uninstall`
-removes the service. A `.deb` is attached to each release as well.
+removes the service. A `.deb` is attached to each release as well. It enables
+the service on the first install, also where systemd is not running, such as in
+an image build. An upgrade keeps a disabled service disabled, and removing it
+keeps whether the service is enabled until the package is purged. Removing 0.2.1
+or older disables the service, so installing over such a removal enables it.
 
 The service starts with the kills enabled and logs every decision:
 
