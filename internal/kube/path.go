@@ -33,12 +33,13 @@ var (
 )
 
 // ParsePath classifies a cgroup path relative to the cgroup root. Deeper segments than the container, such
-// as the container cgroup that CRI-O nests inside its scope, belong to the container.
+// as the container cgroup that CRI-O nests inside its scope, belong to the container. The first pod UID wins,
+// so that a container cannot rename its pod with a cgroup of its own.
 func ParsePath(rel string) PathInfo {
 	var info PathInfo
 	for _, seg := range strings.Split(strings.Trim(rel, "/"), "/") {
 		switch {
-		case slicePod.MatchString(seg):
+		case info.PodUID == "" && slicePod.MatchString(seg):
 			info.Pod = true
 			info.PodUID = strings.ReplaceAll(slicePod.FindStringSubmatch(seg)[1], "_", "-")
 		case sliceTop.MatchString(seg), seg == "kubepods":
